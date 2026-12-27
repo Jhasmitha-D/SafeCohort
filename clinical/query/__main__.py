@@ -1,4 +1,4 @@
-"""python -m clinical.query STORE [QUERY.json]   Answer one query, or serve the API."""
+"""python -m clinical.query [STORE] [QUERY.json]   Answer one query, or serve the page and API."""
 import argparse
 import sys
 from pathlib import Path
@@ -9,13 +9,16 @@ from .engine import PrivateCounter, Refused, UnknownTerm
 from .model import Query
 
 parser = argparse.ArgumentParser(prog="python -m clinical.query")
-parser.add_argument("store", help="DuckDB file written by the pipeline")
+parser.add_argument("store", nargs="?", default="out/clinical.duckdb", help="DuckDB file written by the pipeline")
 parser.add_argument("query", nargs="?", help="JSON query; leave out to serve the API")
 parser.add_argument("--history", help="answered queries (default: STORE.answered.jsonl)")
 parser.add_argument("--port", type=int, default=8000)
+parser.add_argument("--uploads", action="store_true", help="let the page load a dataset. The server only listens on this computer")
+parser.add_argument("--key", default="clinical.key", help="secret key file, for uploads")
+parser.add_argument("--drug-names", default="drug_names.csv", help="your own confirmed drug names, for uploads")
 args = parser.parse_args()
 
-if not Path(args.store).exists():
+if not Path(args.store).exists() and not args.uploads:
     sys.exit(f"No store at {args.store}. Run the pipeline first.")
 if args.query:
     try:
@@ -28,4 +31,6 @@ else:
 
     from .api import create_app
 
-    uvicorn.run(create_app(args.store, args.history), port=args.port)
+    app = create_app(args.store, args.history, upload_key=args.key if args.uploads else None,
+                     drug_names=args.drug_names)
+    uvicorn.run(app, host="127.0.0.1", port=args.port)

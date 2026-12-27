@@ -32,7 +32,8 @@ def prepare(folder):
 def main():
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:  # Windows keeps it open
         app = create_app(str(prepare(Path(temp))), notice=NOTICE)
-        uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", 8000)))
+        # Hosts put a proxy in front, which passes on each visitor's address.
+        uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", 8000)), forwarded_allow_ips="*")
 
 
 if __name__ == "__main__":

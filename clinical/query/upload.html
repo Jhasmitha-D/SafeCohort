@@ -1,0 +1,52 @@
+<section class="card editor" id="load">
+  <h2>Load a dataset</h2>
+  <p>Drop in the zip, or one or more CSV files. They are cleaned and de-identified on this computer, and
+    the raw files are deleted straight afterwards.</p>
+  <input type="file" id="files" accept=".zip,.csv" multiple aria-label="Zip or CSV files">
+  <button class="main" id="send">Clean and load</button>
+  <div id="loaded" aria-live="polite"></div>
+</section>
+<script>
+{
+  const box = document.getElementById("load"), files = document.getElementById("files");
+  const say = (...lines) => document.getElementById("loaded").replaceChildren(
+    ...lines.map((text) => Object.assign(document.createElement("p"), { textContent: text })));
+  box.ondragover = (event) => { event.preventDefault(); box.classList.add("over"); };
+  box.ondragleave = () => box.classList.remove("over");
+  box.ondrop = (event) => {
+    event.preventDefault(); box.classList.remove("over");
+    files.files = event.dataTransfer.files;
+  };
+  const put = async (path, body) => {
+    const reply = await fetch(path, { method: "PUT", body });
+    const result = await reply.json();
+    if (!reply.ok) throw new Error(typeof result.detail === "string" ? result.detail : "The file couldn't be sent.");
+    return result;
+  };
+  document.getElementById("send").onclick = async (event) => {
+    if (!files.files.length) return say("Choose a zip or CSV files first.");
+    event.target.disabled = true;
+    try {
+      for (const [number, file] of [...files.files].entries()) {
+        say(`Sending ${file.name}...`);
+        await put(`upload?number=${number}&name=${encodeURIComponent(file.name)}`, file);
+      }
+      say("Cleaning. The full dataset takes about half a minute...");
+      const done = await put("build");
+      const n = (value) => value.toLocaleString();
+      say(...done.read.map(([file, tables]) =>
+            `${file}: read as ${Object.entries(tables).map(([table, rows]) => `${n(rows)} ${table}`).join(", ")}`),
+        ...done.skipped.map(([file, why]) => `${file}: not used, because ${why}`),
+        ...done.files.filter(([, , repaired, repeated, lost]) => repaired || repeated || lost).map(
+          ([file, read, repaired, repeated, lost]) => `${file}: ${n(repaired)} rows repaired, ${n(repeated)} repeats `
+            + `dropped, ${n(lost)} rejected (${(100 * lost / read).toFixed(2)}%)`),
+        ...done.unconfirmed_drugs.map(([code, , name, rows]) => `Drug name to check: ${name} (code ${code}, ${n(rows)} rows)`),
+        ...done.refused_drug_names.map(([name, ingredient, why]) => `Not used from your drug list: ${name} as ${ingredient}, because ${why}`),
+        ...(done.lost_from_answer ? [`Warning: ${n(done.lost_from_answer)} rejected rows could change the research question's answer.`] : []),
+        "Ready. Ask a question below.");
+      loadData();
+    } catch (error) { say(error.message); }
+    finally { event.target.disabled = false; }
+  };
+}
+</script>

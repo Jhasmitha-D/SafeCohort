@@ -18,6 +18,7 @@
     <p class="notice"><!-- notice --></p>
   </div>
 
+  <!-- upload -->
   <section>
     <h2>Try an example</h2>
     <div class="presets" id="presets"></div>
@@ -175,6 +176,7 @@ async function ask() {
     if (reply.ok) answer(body.count.toLocaleString(), "patients");
     else if (reply.status === 403) answer("Refused", body.detail.replace("Refused: ", ""), true);
     else if (reply.status === 404) answer("Not in the list", body.detail, true);
+    else if (reply.status === 409) answer("No data yet", body.detail, true);
     else if (reply.status === 429) answer("Too many queries", "Wait a minute, then try again.", true);
     else if (reply.status !== 422) answer("Something went wrong", "Try again in a minute, or check System status.", true);
     else answer("Invalid query", body.detail.map((d) => `${d.loc.slice(1).join(" ")}: ${d.msg}`).join(". "), true);
@@ -214,30 +216,34 @@ $("query").oninput = () => {
 $("ask").onclick = ask;
 load(examples["Research question"]);
 
-fetch("terms").then((reply) => reply.json()).then((list) => {
-  for (const term of list) {
-    const names = terms[term.type];
-    names.set(names.has(term.name) ? `${term.name} (${term.code})` : term.name, term);
-  }
-  for (const [type, names] of Object.entries(terms)) {
-    $(`names-${type}`).replaceChildren(...[...names.keys()].map((value) => make("option", { value })));
-  }
-  draw();
-}).catch(() => {});  // codes still work without the names
-fetch("quality").then((reply) => reply.json()).then(({ files, rules, risk }) => {
-  const total = (column) => files.reduce((sum, file) => sum + file[column], 0);
-  $("lost").textContent = `${total(1).toLocaleString()} rows read, ${total(2).toLocaleString()} repaired, `
-    + `${total(3).toLocaleString()} exact repeats dropped, ${total(4).toLocaleString()} rejected.`;
-  const unused = {};
-  for (const [file, rule, , rows] of rules) if (!rows) (unused[file] ??= []).push(rule.replaceAll("_", " "));
-  $("unused").replaceChildren(...Object.entries(unused).map(([file, names]) =>
-    make("li", { textContent: `${file}: ${names.join(", ")}` })));
-  fill("risk", ["Data", "Someone knows", "Patients", "Singled out"],
-    risk.map((cells) => cells.map((cell) => cell ?? "under 10")));
-  fill("rules", ["File", "Rule", "What happened", "Rows"],
-    rules.filter((cells) => cells[3]).map(([file, rule, action, rows]) => [file, rule.replaceAll("_", " "), action, rows]));
-}).catch(() => {
-  for (const id of ["risk", "rules"]) $(id).textContent = "Couldn't load this. Reload to try again.";
-});
+function loadData() {
+  fetch("terms").then((reply) => reply.json()).then((list) => {
+    for (const names of Object.values(terms)) names.clear();
+    for (const term of list) {
+      const names = terms[term.type];
+      names.set(names.has(term.name) ? `${term.name} (${term.code})` : term.name, term);
+    }
+    for (const [type, names] of Object.entries(terms)) {
+      $(`names-${type}`).replaceChildren(...[...names.keys()].map((value) => make("option", { value })));
+    }
+    draw();
+  }).catch(() => {});  // codes still work without the names
+  fetch("quality").then((reply) => reply.json()).then(({ files, rules, risk }) => {
+    const total = (column) => files.reduce((sum, file) => sum + file[column], 0);
+    $("lost").textContent = `${total(1).toLocaleString()} rows read, ${total(2).toLocaleString()} repaired, `
+      + `${total(3).toLocaleString()} exact repeats dropped, ${total(4).toLocaleString()} rejected.`;
+    const unused = {};
+    for (const [file, rule, , rows] of rules) if (!rows) (unused[file] ??= []).push(rule.replaceAll("_", " "));
+    $("unused").replaceChildren(...Object.entries(unused).map(([file, names]) =>
+      make("li", { textContent: `${file}: ${names.join(", ")}` })));
+    fill("risk", ["Data", "Someone knows", "Patients", "Singled out"],
+      risk.map((cells) => cells.map((cell) => cell ?? "under 10")));
+    fill("rules", ["File", "Rule", "What happened", "Rows"],
+      rules.filter((cells) => cells[3]).map(([file, rule, action, rows]) => [file, rule.replaceAll("_", " "), action, rows]));
+  }).catch(() => {
+    for (const id of ["risk", "rules"]) $(id).textContent = "Couldn't load this. Reload to try again.";
+  });
+}
+loadData();
 </script>
 </html>
