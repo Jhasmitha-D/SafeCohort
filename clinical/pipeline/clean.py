@@ -57,8 +57,8 @@ def clean_all(con, own_drug_names=None):
     _stage_observations(con)
     refused = _drug_names(con, own_drug_names or {})
     for name in ("conditions", "medications"):
-        _write_events(con, name)
-    _write_observations(con)
+        write_events(con, name)
+    write_observations(con)
     con.execute("""INSERT INTO rule_counts
                    SELECT source_file, rule, action, sum(row_count) FROM rule_log GROUP BY ALL ORDER BY ALL""")
     return refused
@@ -170,7 +170,8 @@ def _stage_events(con, name):
     _count(con, name, "after_death", "flagged", f"SELECT count(*) {good} AND day > death")
 
 
-def _write_events(con, name):
+def write_events(con, name, only="TRUE"):
+    """`only` picks some of the good rows, for recheck.py."""
     generic = ""
     if name == "medications":
         generic = "generic_name,"
@@ -181,7 +182,7 @@ def _write_events(con, name):
                    CASE WHEN stop_day >= day THEN stop_day - shift END,
                    least(age_on(birth, day), {MAX_AGE})
             FROM staged_{name} {"JOIN drug_names USING (CODE, DESCRIPTION)" if generic else ""}
-            WHERE rule IS NULL ORDER BY patient_id, day"""
+            WHERE rule IS NULL AND {only} ORDER BY patient_id, day"""
     )
 
 
@@ -305,7 +306,13 @@ def _stage_observations(con):
                GROUP BY patient_id, CODE, DATE HAVING count(DISTINCT value_num) > 1)""")
 
 
-def _write_observations(con):
+def write_observations(con, only="TRUE", codes=None):
+    """`only` picks some of the good rows of the tests in `codes`, for recheck.py."""
+    rows = "SELECT * FROM staged_observations WHERE rule IS NULL"
+    if codes is not None:
+        rows = f"""SELECT *, min(value_num) OVER same AS lowest, max(value_num) OVER same AS highest
+                   FROM ({rows} AND list_contains(?, CODE))
+                   WINDOW same AS (PARTITION BY patient_id, CODE, day)"""
     # Long text is ECG images and waveforms. They can't be counted on, and an ECG can identify someone.
     con.execute(
         f"""INSERT INTO observations
@@ -314,5 +321,6 @@ def _write_observations(con):
                    CASE WHEN NOT is_number AND length(VALUE) <= {MAX_TEXT} THEN VALUE END,
                    CASE WHEN is_number THEN standard_unit END,
                    least(age_on(birth, day), {MAX_AGE})
-            FROM staged_observations WHERE rule IS NULL ORDER BY CODE, patient_id, day"""
+            FROM ({rows}) WHERE {only} ORDER BY CODE, patient_id, day""",
+        [codes] if codes is not None else [],
     )

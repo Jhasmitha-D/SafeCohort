@@ -10,6 +10,8 @@ from clinical.pipeline.drugs import generic_name
 from clinical.pipeline.privacy import LeakError
 from clinical.pipeline.run import build
 from clinical.pipeline.sources import TABLES, InputError
+from clinical.query.engine import QUESTION, PrivateCounter
+from clinical.query.model import Query
 
 ANN = "aaaaaaaa-0000-0000-0000-000000000001"
 BOB = "bbbbbbbb-0000-0000-0000-000000000002"
@@ -350,3 +352,40 @@ def test_a_store_in_use_is_explained_before_the_build_starts(run, tmp_path, monk
 def test_an_unconfirmed_name_for_the_questions_drug_is_warned_about(run):
     run(medications=pills(("77", "Metforminol compound 5 MG"), ("99", "Zedbrand 5 MG Oral Tablet")))
     assert run.summary["unconfirmed_for_answer"] == 1
+
+
+@pytest.mark.parametrize("doubtful, others, expected", [
+    ("conflict", 20, "sensitive"),   # 10 of 30 only count if their higher result is right
+    ("after death", 20, "sensitive"),
+    ("converted", 20, "sensitive"),
+    ("conflict", 0, "sensitive"),
+    ("nothing", 20, "holds"),
+    ("nine conflicts", 20, "holds"),  # 9 patients: too few to be told about
+    ("nothing", -1, None),            # 9 patients in all: no answer, so no label
+])
+def test_the_answer_says_whether_it_depends_on_cleaning(run, tmp_path, doubtful, others, expected):
+    people = [f"{n:08d}-0000-0000-0000-000000000000" for n in range(20 + others)]
+    people, everyone = people[10:], people  # ten have no records, so the count isn't simply everybody
+    doubted = {"nothing": 0, "nine conflicts": 9}.get(doubtful, 10)
+    labs = []
+    for n, person in enumerate(people):
+        kind = doubtful if n < doubted else "nothing"
+        value, unit = ("60", "mmol/mol") if kind == "converted" else ("7.5", "%")
+        labs.append(hba1c(value=value, unit=unit, patient=person))
+        if "conflict" in kind:
+            labs.append(hba1c(value="5.0", patient=person))
+    con = run(
+        patients=[[p, "1960-01-01", "2015-01-01" if doubtful == "after death" and p in people[:10] else "",
+                   f"999-22-{n:04d}", "Ann", "Lee", f"{n} Elm Street", "F"] for n, p in enumerate(everyone)],
+        observations=labs,
+        medications=[["2014-01-01", "", p, "m1", METFORMIN] for p in people],
+        conditions=[["2013-01-01", "", p, "44054006", "Diabetes"] for p in people])
+    assert run.summary["answer_check"] == expected
+    assert con.execute("SELECT label FROM answer_check").fetchall() == ([(expected,)] if expected else [])
+    if expected:
+        question = Query.model_validate_json(QUESTION.read_text())
+        counter = PrivateCounter(tmp_path / "store.duckdb", tmp_path / "history")
+        assert counter.count(question) == len(people) and counter.cleaning_check(question)["result"] == expected
+        # No other question gets a label, because labels could be compared to find a small group.
+        diabetes = Query.model_validate({"criteria": [{"type": "diagnosis", "code": "44054006"}]})
+        assert counter.cleaning_check(diabetes) is None

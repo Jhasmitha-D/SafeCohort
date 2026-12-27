@@ -27,7 +27,10 @@ if not Path(args.store).exists() and not args.uploads:
 if args.query:
     try:
         query = Query.model_validate_json(Path(args.query).read_text())
-        print(PrivateCounter(args.store, args.history).count(query))
+        counter = PrivateCounter(args.store, args.history)
+        print(counter.count(query))
+        if check := counter.cleaning_check(query):
+            print(f"{check['result'].capitalize()}: {check['meaning']}")
     except (Refused, UnknownTerm) as error:
         sys.exit(messages.as_text(error.reply))
     except ValidationError as error:

@@ -6,10 +6,12 @@ from pathlib import Path
 import duckdb
 
 from ..query.engine import QUESTION
+from ..query.model import Query
 from .clean import clean_all
 from .drugs import load_own_names
 from .load import load_raw
 from .privacy import Identifying, add_macros, check_no_leaks, load_key, remove_identifying
+from .recheck import check_answer
 from .risk import score_risk
 from .sources import TABLES
 
@@ -47,8 +49,12 @@ def build(data, store_path, key_path, drug_names=None):
         score_risk(con)
         check_no_leaks(con, known)
         lost_from_answer = count_losses(con)
+        label = check_answer(con, Query.model_validate_json(QUESTION.read_text()))
+        if label:
+            con.execute("INSERT INTO out.answer_check VALUES (?)", [label])
         summary = {**files, **summarise(con), "lost_from_answer": lost_from_answer,
-                   "unconfirmed_for_answer": count_unconfirmed(con), "refused_drug_names": refused}
+                   "unconfirmed_for_answer": count_unconfirmed(con), "refused_drug_names": refused,
+                   "answer_check": label}
         con.execute("USE memory")
         con.execute("DETACH out")
         _check_free(store_path)  # a server may have started since

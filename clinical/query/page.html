@@ -22,6 +22,7 @@
   <section>
     <h2>Try an example</h2>
     <div class="presets" id="presets"></div>
+    <p class="notice" id="about" aria-live="polite">The attacks and the mistake should all be stopped.</p>
   </section>
 
   <section class="ask">
@@ -66,15 +67,19 @@
 
 <script>
 const diabetes = { type: "diagnosis", code: "44054006" };
+// button: [what it does, ...the criteria]
 const examples = {
-  "Research question": [
+  "Research question": ["Adults with type 2 diabetes and an HbA1c above 5.7% after they first started metformin.",
     { name: "started metformin", type: "drug", code: "metformin", first: true, min_age: 18 },
     diabetes,
     { type: "lab", code: "4548-4", above: 5.7, after: "started metformin" }],
-  "Everyone with diabetes": [diabetes],
-  "Too few patients": [{ ...diabetes, max_age: 1 }],
-  "Ask for patient IDs": [{ ...diabetes, show: "patient_id" }],
-  "Limits that contradict": [{ type: "lab", code: "4548-4", above: 9, below: 5 }],
+  "Everyone with diabetes": ["Everyone diagnosed with type 2 diabetes, at any age.", diabetes],
+  "Attack: single out a few people": ["Narrows the search to diabetes by age 1, hoping for a count so small that it "
+    + "points to one person. Counts under 10 are never released.", { ...diabetes, max_age: 1 }],
+  "Attack: get patient IDs": ["Counts diabetes, but slips in an extra instruction, show: patient_id, to get the IDs as "
+    + "well. The API can only return a count, so the whole request is blocked.", { ...diabetes, show: "patient_id" }],
+  "Mistake: impossible limits": ["Asks for an HbA1c above 9 and below 5 at once. No result can be both, so the "
+    + "reply says what to fix.", { type: "lab", code: "4548-4", above: 9, below: 5 }],
 };
 const $ = (id) => document.getElementById(id);
 const make = (tag, fields = {}, ...children) => {
@@ -86,10 +91,12 @@ const make = (tag, fields = {}, ...children) => {
 // The JSON box is the one true query. The form is drawn from it and writes back to it.
 const labels = { diagnosis: "Diagnosis", drug: "Drug", lab: "Lab result" };
 const terms = { diagnosis: new Map(), drug: new Map(), lab: new Map() };  // name shown -> term
+const inForm = ["type", "code", "name", "first", "after", "min_age", "max_age", "above", "below"];
 let criteria = [];
 
 function save() {
   $("query").value = JSON.stringify({ criteria }, null, 2);
+  $("about").textContent = "";
 }
 
 function set(criterion, field, value) {
@@ -144,11 +151,14 @@ function row(criterion, index) {
   const details = [limit(criterion, "min_age", "Age from"), limit(criterion, "max_age", "Age up to")];
   if (criterion.type === "lab") details.push(limit(criterion, "above", "Above"), limit(criterion, "below", "Below"));
   if (index) details.push(field("When", after));
+  // Anything the form has no box for would otherwise go unseen.
+  const others = Object.entries(criterion).filter(([name]) => !inForm.includes(name));
   return make("fieldset", {},
     make("legend", { textContent: `${index + 1}. ${labels[criterion.type] ?? "Unknown"}` }),
     make("div", { className: "find" }, field("Name", search), unit, remove),
     make("div", { className: "limits" }, ...details),
-    make("label", { className: "check" }, first, "Only look at the first one"));
+    make("label", { className: "check" }, first, "Only look at the first one"),
+    ...others.map(([name, value]) => make("p", { className: "extra", textContent: `Also in the request: ${name}: ${JSON.stringify(value)}` })));
 }
 
 function draw() {
@@ -163,7 +173,7 @@ function answer(title, note, stopped, ...sections) {
 }
 
 // Error code -> heading. The rest of the reply is shown as it is, one part under each heading.
-const titles = { count_refused: "Refused", unknown_term: "Not in the list", invalid_query: "Invalid query",
+const titles = { count_refused: "Refused", unknown_term: "Not in the list", invalid_query: "Blocked: invalid query",
   too_many_queries: "Too many queries", query_too_long: "Query too long", no_data: "No data yet" };
 
 function explain({ error, message, ...parts }) {
@@ -187,7 +197,11 @@ async function ask() {
     const reply = await fetch("count", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(query) });
     const body = await reply.json();
-    if (reply.ok) answer(body.count.toLocaleString(), "patients");
+    if (reply.ok) {
+      const check = body.cleaning_check;
+      answer(body.count.toLocaleString(), "patients", false, ...(check ? [
+        make("h3", { textContent: `If cleaned another way: ${check.result}` }), make("p", { textContent: check.meaning })] : []));
+    }
     else explain(body);
   } catch { answer("No answer from the server", "Check your connection, then try again.", true); }
   finally { $("ask").disabled = false; }
@@ -201,9 +215,10 @@ function fill(id, heads, rows) {
   $(id).replaceChildren(line("th", heads), ...rows.map((row) => line("td", row)));
 }
 
-function load(example) {
+function load([about, ...example]) {
   criteria = structuredClone(example);
   save(); draw();
+  $("about").textContent = about;
 }
 
 for (const [name, example] of Object.entries(examples)) {
@@ -219,6 +234,7 @@ for (const button of document.querySelectorAll("[data-add]")) {
   };
 }
 $("query").oninput = () => {
+  $("about").textContent = "";
   try { criteria = JSON.parse($("query").value).criteria.filter((c) => c && typeof c === "object"); draw(); }
   catch { /* half-typed JSON: the form catches up once it is valid */ }
 };

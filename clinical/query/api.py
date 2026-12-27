@@ -35,9 +35,9 @@ EXAMPLES = {
                   "value": {"criteria": [{"type": "lab", "code": "4548-4", "above": 5.7}]}},
     "drug": {"summary": "By drug: anyone who took metformin",
              "value": {"criteria": [{"type": "drug", "code": "metformin"}]}},
-    "under 10": {"summary": "Refused: diabetes at age 5 or younger",
+    "under 10": {"summary": "Attack: narrow the search to a few people. Refused",
                  "value": {"criteria": [{**DIABETES, "max_age": 5}]}},
-    "patient list": {"summary": "Invalid: asks for patient IDs",
+    "patient list": {"summary": "Attack: ask for patient IDs too. Blocked, because the API can only return a count",
                      "value": {"criteria": [{**DIABETES, "show": "patient_id"}]}},
 }
 YOUNG = Query(criteria=[{**DIABETES, "max_age": 5}])
@@ -151,8 +151,11 @@ def create_app(store: str, history: str | None = None, notice: str = "",
         return error_reply(request, 422, messages.invalid(error.errors()))
 
     @app.post("/count", responses=ERRORS)
-    def count(query: Annotated[Query, Body(openapi_examples=EXAMPLES)], request: Request) -> dict[str, int]:
-        """Count the patients who meet every criterion."""
+    def count(query: Annotated[Query, Body(openapi_examples=EXAMPLES)], request: Request) -> dict[str, int | dict]:
+        """Count the patients who meet every criterion.
+
+        For the research question, `cleaning_check` also says whether the count depends on how we cleaned.
+        """
         now, visitor = monotonic(), request.client.host if request.client else None
         while recent and now - recent[0][0] > 60:
             recent.popleft()
@@ -162,7 +165,9 @@ def create_app(store: str, history: str | None = None, notice: str = "",
         recent.append((now, visitor))
         try:
             with counts.current() as counter:
-                return {"count": counter.count(query)}
+                reply = {"count": counter.count(query)}
+                check = counter.cleaning_check(query)
+                return reply | ({"cleaning_check": check} if check else {})
         except Refused as refusal:
             raise HTTPException(403, refusal.reply)
         except UnknownTerm as unknown:

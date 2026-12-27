@@ -86,6 +86,10 @@ CREATE TABLE input_files (
 -- Changes when the patient data does, so an answered query is only held against the same data.
 CREATE TABLE dataset (dataset_id VARCHAR NOT NULL);
 
+-- One row, 'holds' or 'sensitive': whether other reasonable cleaning choices would change the answer to
+-- the research question. The other counts are never stored. Empty when that answer can't be released.
+CREATE TABLE answer_check (label VARCHAR NOT NULL);
+
 -- Drug names that neither the known ingredients, the drug code nor the user's own list confirms.
 CREATE TABLE unconfirmed_drugs (
     code         VARCHAR NOT NULL,

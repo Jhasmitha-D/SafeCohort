@@ -165,6 +165,7 @@ class PrivateCounter:
         self._dataset = (self._db.execute("SELECT dataset_id FROM dataset").fetchone() or [None])[0]
         # The research question counts as answered from the start, so no other query can block it.
         question = Query.model_validate_json(QUESTION.read_text())
+        self._question = question.meaning()
         if self._is_safe(self._patients(question)):
             self._remember(question.meaning(), self._patients(question))
         if self._history.exists():
@@ -176,6 +177,11 @@ class PrivateCounter:
 
     def close(self):
         self._db.close()
+
+    def cleaning_check(self, query: Query) -> dict | None:
+        """Whether the answer depends on how the data was cleaned. Only the research question has this."""
+        label = self._db.execute("SELECT label FROM answer_check").fetchone()
+        return messages.cleaning_check(label[0]) if label and query.meaning() == self._question else None
 
     def _patients(self, query: Query) -> set:
         return {row[0] for row in self._db.execute(*query_sql(query)).fetchall()}

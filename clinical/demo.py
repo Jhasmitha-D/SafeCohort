@@ -24,12 +24,12 @@ HBA1C = "4548-4"
 DIABETES = {"type": "diagnosis", "code": "44054006"}
 FIRST = {**DIABETES, "first": True}
 QUERIES = [
-    ("Everyone with diabetes", [DIABETES]),
+    ("Attack in 3 steps: everyone with diabetes", [DIABETES]),
     ("  of those, first recorded by age 49", [{**FIRST, "max_age": 49}]),
     ("  and from age 51, which leaves only age 50", [{**FIRST, "min_age": 51}]),
-    ("Diabetes at 5 or younger", [{**DIABETES, "max_age": 5}]),
+    ("Attack: narrow it to diabetes by age 5", [{**DIABETES, "max_age": 5}]),
     ("A code that is rare or doesn't exist", [{"type": "diagnosis", "code": "000"}]),
-    ("A request for the patient list", [{**DIABETES, "show": "patient_id"}]),
+    ("Attack: ask for the patient IDs too", [{**DIABETES, "show": "patient_id"}]),
 ]
 
 
@@ -100,6 +100,7 @@ def main(data=None):
         print("Adults with type 2 diabetes and an HbA1c above 5.7% after starting metformin")
         print(f"  {counter.count(Query.model_validate_json(QUESTION.read_text()))}, "
               f"with {len(rows)} bad rows added to {sum(file[1] for file in summary['files']) - len(rows):,}")
+        print(f"  Cleaned another way, this answer: {summary['answer_check']}")
         print(f"  Warning: {summary['lost_from_answer']} rejected rows could have changed this answer")
 
         print("\nBad rows")

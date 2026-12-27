@@ -20,7 +20,8 @@ def test_visitors_cannot_block_the_main_examples(store):
     # One patient fewer than everyone with diabetes would give that patient away.
     for age in range(20, 80, 2):
         client.post("/count", json={"criteria": [{**DIABETES, "max_age": age}]})
-    assert client.post("/count", json=json.loads(QUESTION.read_text())).json() == {"count": 15}
+    answer = client.post("/count", json=json.loads(QUESTION.read_text())).json()
+    assert answer["count"] == 15 and answer["cleaning_check"]["result"] == "holds"
     assert client.post("/count", json={"criteria": [DIABETES]}).json() == {"count": 310}
     names = {term["name"] for term in client.get("/terms").json()}
     assert {"Diabetes", "metformin"} <= names
@@ -47,7 +48,7 @@ def test_the_api_can_run_without_the_page(store, tmp_path):
     body = client.get("/openapi.json").json()["paths"]["/count"]["post"]["requestBody"]
     examples = body["content"]["application/json"]["examples"]
     replies = {name: client.post("/count", json=example["value"]) for name, example in examples.items()}
-    assert next(iter(examples)) == "research question" and replies["research question"].json() == {"count": 15}
+    assert next(iter(examples)) == "research question" and replies["research question"].json()["count"] == 15
     assert [reply.status_code for reply in replies.values()] == [200, 200, 200, 200, 403, 422]
 
 

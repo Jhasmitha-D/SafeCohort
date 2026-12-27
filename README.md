@@ -47,6 +47,10 @@ name,ingredient
 glucofage xr,metformin
 ```
 
+**Does the answer depend on our cleaning?** The research question is answered again under six other
+reasonable cleaning choices, such as keeping only the lowest of conflicting results. The answer then says
+"holds" or "sensitive", and never the other counts. [PRIVACY.md](clinical/query/PRIVACY.md) defines both.
+
 **When there is no count.** Every error has a fixed `error` code for programs and a `message` for people.
 Most also say why, and what to try. The API documentation (`--api-only`) shows an example of each.
 

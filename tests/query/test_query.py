@@ -300,7 +300,7 @@ def test_history_holds_no_patients_or_counts(store):
     ([{"type": "patient", "code": "p1"}], "'diagnosis', 'drug' or 'lab'"),
     ([{"type": "lab"}], "field is required"),
     ([{"type": "drug", "code": " "}], "at least 1 character"),
-    ([{**DIABETES, "patient_id": "p1"}], "can't list patients"),
+    ([{**DIABETES, "patient_id": "p1"}], "never patient IDs"),
     ([{**DIABETES, "above": 5}], "only work on a lab"),
     ([{"type": "lab", "code": "x", "above": "high"}], "valid number"),
     ([{"type": "lab", "code": "x", "above": 9, "below": 5}], "lower value limit"),

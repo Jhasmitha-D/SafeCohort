@@ -76,7 +76,10 @@ def main():
 
     print("\nAdults with type 2 diabetes and an HbA1c above 5.7% after starting metformin")
     try:
-        print(" ", PrivateCounter(args.out).count(Query.model_validate_json(QUESTION.read_text())))
+        counter, question = PrivateCounter(args.out), Query.model_validate_json(QUESTION.read_text())
+        print(" ", counter.count(question))
+        if check := counter.cleaning_check(question):
+            print(f"  {check['result'].capitalize()}: {check['meaning']}")
     except Refused as refusal:
         print(" ", refusal)
     if summary["lost_from_answer"]:

@@ -186,7 +186,7 @@ def remove_identifying(con, known):
 
 def check_no_leaks(con, known):
     """The last gate: search every text in the finished store once more. Any match stops the run."""
-    fixed = {"rule", "action", "reason", "dataset", "known_details"}  # words from this program
+    fixed = {"rule", "action", "reason", "dataset", "known_details", "label"}  # words from this program
     columns = con.execute(
         """SELECT table_name, column_name FROM duckdb_columns()
            WHERE database_name = 'out' AND data_type = 'VARCHAR'"""

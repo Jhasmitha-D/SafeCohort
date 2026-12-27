@@ -11,9 +11,11 @@
 - **Made-up IDs** replace names, addresses and all ID numbers. Each patient's dates shift by one secret amount.
 - **Privacy fails closed.** The finished store is searched for identifying text. One match stops the run.
 
-## Our own feature: the combined-query guard
+## Our own features
 
-The brief asks how safe counts could be combined to expose someone. Ours could: 382 - 370 - 11 left one patient. So we built a guard that refuses any query whose answer could be added to or subtracted from earlier ones to describe fewer than 10 people.
+**Combined-query guard.** The brief asks how safe counts could be combined to expose someone. Ours could: 382 - 370 - 11 left one patient. So we built a guard that refuses any query whose answer could be added to or subtracted from earlier ones to describe fewer than 10 people.
+
+**"Holds or sensitive".** Cleaning involves judgement, so we answer the question again under six other reasonable choices, such as dropping conflicting results. The answer **holds**: none adds or removes 10 or more patients. Only that word is shown, and only for this question, because comparing labels across questions could expose a small group. Claude suggested it, borrowing the idea of sensitivity analysis from research, and we chose it.
 
 ## Limits
 
@@ -29,7 +31,7 @@ The brief asks how safe counts could be combined to expose someone. Ours could: 
 
 ## AI log
 
-We used Claude to plan, profile the data, and write and audit the code and documents.
+Claude wrote the code, tests and documents, and audited them. We set the direction and made the decisions.
 
 | What it got wrong | What changed |
 |---|---|

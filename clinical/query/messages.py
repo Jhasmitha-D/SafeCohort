@@ -101,7 +101,9 @@ def invalid(errors: list[dict]) -> dict:
     """Say what to fix, from pydantic's list of errors, repeating only labels and field names."""
     return {
         "error": "invalid_query",
-        "message": "The query isn't in the right form, so nothing was counted.",
+        "message": ("The query asks for something the API doesn't do, so nothing was counted."
+                    if any(e["type"] == "extra_forbidden" for e in errors)
+                    else "The query isn't in the right form, so nothing was counted."),
         "problems": [{"where": "the whole query" if e["type"] == "json_invalid" else _where(e["loc"]),
                       "problem": _problem(e)} for e in errors[:5]],
         "what_to_try": [
@@ -124,14 +126,23 @@ def _problem(error) -> str:
     if error["type"] == "json_invalid":
         return "This isn't valid JSON. Look for a missing quote, comma or bracket."
     if error["type"] == "extra_forbidden":
-        return ("This field doesn't exist. A query can only filter patients and count them. It can't list "
-                "patients or choose what to show.")
+        return ("The API has no such field, so the whole request is blocked. This is by design: it can only "
+                "return a count, never patient IDs, names or records. If it was a typing mistake, correct it.")
     if error["type"] == "missing":
         return "This field is required."
     if field in ("min_age", "max_age") and error["type"] == "less_than_equal":
         return ("Ages of 90 and over are all stored as 90, so min_age can be 90 at most and max_age 89 at "
                 "most. Leave max_age out to include the oldest patients.")
     return error["msg"].removeprefix("Value error, ").rstrip(".") + "."
+
+
+def cleaning_check(label: str) -> dict:
+    change = "add or remove 10 or more patients (or 5% of the count, if that is more)."
+    return {"result": label, "meaning": "We also cleaned the data in other reasonable ways. " + {
+        "holds": f"None of them would {change}",
+        "sensitive": f"At least one would {change} Check the conflicting results, dates after death and "
+                     "corrected units before relying on this count.",
+    }[label]}
 
 
 def too_many(per_visitor: int, together: int) -> dict:
