@@ -13,6 +13,7 @@ PRIME = 2**61 - 1
 REFUSAL = "Refused: this count cannot be released under the privacy rules."
 UNKNOWN = "No diagnosis, drug or lab here matches that name or code. Pick one from the list."
 QUESTION = Path(__file__).parent / "research_question.json"
+SCHEMA = Path(__file__).parent.parent / "schema.sql"
 
 # type: (table, code test, date column, age column)
 TABLES = {
@@ -55,6 +56,29 @@ def find_terms(db) -> list[dict]:
             )
             SELECT type, code, coalesce(arg_max(name, (n, name)), code), any_value(unit)
             FROM listed LEFT JOIN names USING (type, code) GROUP BY type, code ORDER BY ALL""").fetchall()]
+
+
+class UnusableStore(Exception):
+    """The store can't be read, so it has to be built again."""
+
+    def __init__(self, store, why):
+        super().__init__(f"{store} {why}. Build it again with: python -m clinical PATH_TO_DATA --out {store}")
+
+
+def open_store(store: str | Path):
+    """Open the store for reading, after checking that it has every column this version uses."""
+    columns = "SELECT table_name, column_name FROM duckdb_columns() WHERE NOT internal"
+    with duckdb.connect() as fresh:
+        fresh.execute(SCHEMA.read_text())
+        needed = set(fresh.execute(columns).fetchall())
+    try:
+        db = duckdb.connect(str(store), read_only=True)
+    except duckdb.Error:
+        raise UnusableStore(store, "is damaged, or another program is using it") from None
+    if not needed <= set(db.execute(columns).fetchall()):
+        db.close()
+        raise UnusableStore(store, "was made by an older version")
+    return db
 
 
 def criterion_sql(c: Criterion, after_step: str | None) -> tuple[str, list]:
@@ -127,7 +151,7 @@ class PrivateCounter:
     """
 
     def __init__(self, store: str | Path, history: str | Path | None = None):
-        self._db = duckdb.connect(str(store), read_only=True)
+        self._db = open_store(store)
         # Holds answered queries only, never patients or counts.
         self._history = Path(history or f"{store}.answered.jsonl")
         self._lock = Lock()

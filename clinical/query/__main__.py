@@ -3,10 +3,9 @@ import argparse
 import sys
 from pathlib import Path
 
-import duckdb
 from pydantic import ValidationError
 
-from .engine import PrivateCounter, Refused, UnknownTerm
+from .engine import PrivateCounter, Refused, UnknownTerm, UnusableStore
 from .model import Query
 
 parser = argparse.ArgumentParser(prog="python -m clinical.query")
@@ -28,7 +27,7 @@ if args.query:
     try:
         query = Query.model_validate_json(Path(args.query).read_text())
         print(PrivateCounter(args.store, args.history).count(query))
-    except (ValidationError, Refused, UnknownTerm, OSError) as error:
+    except (ValidationError, Refused, UnknownTerm, UnusableStore, OSError) as error:
         sys.exit(str(error))
 else:
     import uvicorn
@@ -38,6 +37,6 @@ else:
     try:
         app = create_app(args.store, args.history, upload_key=args.key if args.uploads else None,
                          drug_names=args.drug_names, api_only=args.api_only)
-    except duckdb.CatalogException:
-        sys.exit(f"{args.store} was made by an older version. Run the pipeline again: python -m clinical DATA")
+    except UnusableStore as error:
+        sys.exit(str(error))
     uvicorn.run(app, host="127.0.0.1", port=args.port)

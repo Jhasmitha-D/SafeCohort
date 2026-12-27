@@ -1,7 +1,7 @@
 """POST a query to /count and get back a count or a refusal, never a record."""
 import json
 from collections import deque
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from threading import Lock
 from time import monotonic
@@ -12,7 +12,7 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from .engine import QUESTION, PrivateCounter, Refused, UnknownTerm
+from .engine import QUESTION, PrivateCounter, Refused, UnknownTerm, UnusableStore
 from .model import Query
 from .pages import add_pages, error_reply
 from .uploads import FORM, add_uploads
@@ -75,15 +75,24 @@ class LimitBody:
 class Counts:
     """Holds the counter for the current store, and swaps it when a new dataset is loaded."""
 
-    def __init__(self, store: str, history: str | None):
+    def __init__(self, store: str, history: str | None, replaceable: bool):
         self._store, self._history, self._lock = store, history, Lock()
-        self._counter = PrivateCounter(store, history) if Path(store).exists() else None
+        self._counter, self._missing = None, "Load a dataset first."
+        try:
+            self._open()
+        except UnusableStore:
+            if not replaceable:
+                raise
+            self._missing = "The stored data is from an older version or damaged. Load the dataset again."
+
+    def _open(self):
+        self._counter = PrivateCounter(self._store, self._history) if Path(self._store).exists() else None
 
     @contextmanager
     def current(self):
         with self._lock:
             if not self._counter:
-                raise HTTPException(409, "Load a dataset first.")
+                raise HTTPException(409, self._missing)
             yield self._counter
 
     @contextmanager
@@ -95,8 +104,8 @@ class Counts:
             try:
                 yield self._store
             finally:  # after a failed build the old store is still there
-                if Path(self._store).exists():
-                    self._counter = PrivateCounter(self._store, self._history)
+                with suppress(UnusableStore):
+                    self._open()
 
 
 def create_app(store: str, history: str | None = None, notice: str = "",
@@ -106,14 +115,14 @@ def create_app(store: str, history: str | None = None, notice: str = "",
 
     `api_only` turns the web page off, and opens interactive API documentation instead.
     """
-    counts = Counts(store, history)
+    counts = Counts(store, history, replaceable=bool(upload_key))
     recent = deque()  # (time, visitor) of every query in the last minute
     app = FastAPI(title="SafeCohort query API", description=ABOUT, redoc_url=None,
                   docs_url="/docs" if api_only else None, openapi_url="/openapi.json" if api_only else None)
     app.add_middleware(LimitBody)
 
     def readable(*tables):
-        with duckdb.connect(store, read_only=True) as db:
+        with counts.current(), duckdb.connect(store, read_only=True) as db:
             for table in tables:
                 db.execute(f"SELECT 1 FROM {table} LIMIT 1")
 
