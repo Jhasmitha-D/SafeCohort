@@ -13,17 +13,20 @@ python -m clinical PATH_TO_DATA_FOLDER
 ```
 
 The folder must hold `patients.csv`, `conditions.csv`, `medications.csv` and `observations.csv`.
-The run writes `out/clinical.duckdb`, prints how many rows each rule touched, and answers the
+The run writes `out/clinical.duckdb`, prints how many rows each rule touched, scores the privacy risk, and answers the
 research question. It takes seconds on the full dataset.
 
 The first run makes `clinical.key`, the secret behind the made-up IDs. Never share or commit it.
 With the same key, the same patient always gets the same made-up ID.
 
 ```
-python -m clinical.query out/clinical.duckdb                 # serve the count API on port 8000
+python -m clinical.demo                                      # bad inputs and attacks, on made-up patients
+python -m clinical.query out/clinical.duckdb                 # web page and count API on localhost:8000
 python scripts/verify_answer.py PATH_TO_DATA_FOLDER          # second, independent answer
 python -m pytest                                             # all tests, including the bad inputs
 ```
+
+The design, its limits and the AI log are in [WRITEUP.md](WRITEUP.md).
 
 ## Cleaning rules
 

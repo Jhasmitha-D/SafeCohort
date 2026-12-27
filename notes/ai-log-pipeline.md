@@ -10,3 +10,5 @@ Changed or rejected:
 - Rejected computing age from shifted dates, because a shift can cross a birthday.
 - Rejected trusting unit labels. Total protein is labelled g/dL but mostly holds g/L values.
 - Rejected plain hashing of patient IDs, because anyone with the original IDs could redo it.
+- Left DEATHDATE out of the required columns. The demo data showed it, and loading now checks for it.
+- The first risk score said 0 patients were at risk, because it grouped everyone together. Fixed, with a test.
