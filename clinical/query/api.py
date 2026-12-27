@@ -3,7 +3,7 @@ from pathlib import Path
 
 import duckdb
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import HTMLResponse
 
 from .engine import PrivateCounter, Refused
 from .model import Query
@@ -11,7 +11,7 @@ from .model import Query
 PAGE = Path(__file__).parent / "page.html"
 
 
-def create_app(store: str, history: str | None = None) -> FastAPI:
+def create_app(store: str, history: str | None = None, notice: str = "") -> FastAPI:
     counter = PrivateCounter(store, history)
     app = FastAPI(title="Private patient counts")
 
@@ -32,7 +32,8 @@ def create_app(store: str, history: str | None = None) -> FastAPI:
             }
 
     @app.get("/", include_in_schema=False)
+    @app.head("/", include_in_schema=False)  # uptime monitors often send HEAD
     def page():
-        return FileResponse(PAGE)
+        return HTMLResponse(PAGE.read_text(encoding="utf-8").replace("<!-- notice -->", notice))
 
     return app
