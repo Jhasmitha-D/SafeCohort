@@ -5,7 +5,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from .engine import PrivateCounter, Refused
+from .engine import PrivateCounter, Refused, UnknownTerm
 from .model import Query
 
 parser = argparse.ArgumentParser(prog="python -m clinical.query")
@@ -21,7 +21,7 @@ if args.query:
     try:
         query = Query.model_validate_json(Path(args.query).read_text())
         print(PrivateCounter(args.store, args.history).count(query))
-    except (ValidationError, Refused, OSError) as error:
+    except (ValidationError, Refused, UnknownTerm, OSError) as error:
         sys.exit(str(error))
 else:
     import uvicorn

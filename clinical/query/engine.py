@@ -1,4 +1,5 @@
 """Turns a query into SQL, then decides whether its count is safe to release."""
+import json
 from pathlib import Path
 from threading import Lock
 
@@ -8,6 +9,8 @@ from .model import Criterion, Query
 
 MIN_COUNT = 10
 REFUSAL = "Refused: this count cannot be released under the privacy rules."
+UNKNOWN = "No diagnosis, drug or lab here has that code. Pick one from the list of searchable names."
+QUESTION = Path(__file__).parent / "research_question.json"
 
 # type: (table, code test, date column, age column)
 TABLES = {
@@ -25,6 +28,31 @@ class Refused(Exception):
 
     def __init__(self):
         super().__init__(REFUSAL)
+
+
+class UnknownTerm(Exception):
+    """The same words whether a code doesn't exist or too few patients have it."""
+
+    def __init__(self):
+        super().__init__(UNKNOWN)
+
+
+def find_terms(db) -> list[dict]:
+    """Names people can search for. A name is only listed when MIN_COUNT patients or more have it."""
+    return [dict(zip(("type", "code", "name", "unit"), row)) for row in db.execute(
+        f"""WITH uses AS (
+                SELECT 'diagnosis' AS type, code, description AS name, NULL AS unit, patient_id FROM conditions
+                UNION ALL SELECT 'lab', code, description, unit, patient_id FROM observations
+                UNION ALL SELECT 'drug', i, i, NULL, patient_id
+                    FROM medications, unnest(string_split(generic_name, ' / ')) t(i)
+            ), listed AS (
+                SELECT type, code FROM uses GROUP BY ALL HAVING count(DISTINCT patient_id) >= {MIN_COUNT}
+            ), names AS (
+                SELECT type, code, name, max(unit) AS unit, count(DISTINCT patient_id) AS n FROM uses
+                WHERE name IS NOT NULL GROUP BY type, code, name HAVING n >= {MIN_COUNT}
+            )
+            SELECT type, code, coalesce(arg_max(name, (n, name)), code), any_value(unit)
+            FROM listed LEFT JOIN names USING (type, code) GROUP BY type, code ORDER BY ALL""").fetchall()]
 
 
 def criterion_sql(c: Criterion, after_step: str | None) -> tuple[str, list]:
@@ -65,28 +93,39 @@ def query_sql(query: Query) -> tuple[str, list]:
     return f"WITH {', '.join(steps)} SELECT patient_id FROM s0{joins}", params
 
 
-def too_close(a: set, b: set) -> bool:
-    """Could comparing these two groups point at fewer than MIN_COUNT patients?"""
-    only_a, only_b = len(a - b), len(b - a)
-    # Identical groups also tell: nobody in one group fails the other's criteria.
-    # One empty side alone is normal: the narrower query sits inside the wider one.
-    return (only_a == only_b == 0
-            or 0 < only_a < MIN_COUNT or 0 < only_b < MIN_COUNT)
+def split(cells: list[set], group: set) -> list[set]:
+    """Divide every cell into the patients inside and outside the group."""
+    return [part for cell in cells for part in (cell & group, cell - group) if part]
 
 
 class PrivateCounter:
-    """The only way to get a count. Patient sets never leave this class."""
+    """The only way to get a count. Patient sets never leave this class.
+
+    Answered queries divide all patients into cells: people in one cell got the same yes or no from
+    every query. Combining answers can't describe a group smaller than a cell, however many are
+    combined, so a query is refused if it would leave a cell with fewer than MIN_COUNT patients.
+    """
 
     def __init__(self, store: str | Path, history: str | Path | None = None):
         self._db = duckdb.connect(str(store), read_only=True)
         # Holds answered queries only, never patients or counts.
         self._history = Path(history or f"{store}.answered.jsonl")
         self._lock = Lock()
+        self.terms = find_terms(self._db)
+        self._known = {(term["type"], term["code"]) for term in self.terms}
         self._answered = {}  # meaning of the query -> patients it counted
+        self._cells = [{row[0] for row in self._db.execute("SELECT patient_id FROM patients").fetchall()}]
+        self._dataset = (self._db.execute("SELECT dataset_id FROM dataset").fetchone() or [None])[0]
+        # The research question counts as answered from the start, so no other query can block it.
+        question = Query.model_validate_json(QUESTION.read_text())
+        if self._is_safe(question.meaning(), self._patients(question)):
+            self._remember(question.meaning(), self._patients(question))
         if self._history.exists():
             for line in self._history.read_text().splitlines():
-                old = Query.model_validate_json(line)
-                self._answered[old.meaning()] = self._patients(old)
+                entry = json.loads(line)
+                if entry.get("dataset") == self._dataset:  # answers about other data don't matter
+                    old = Query.model_validate(entry["query"])
+                    self._remember(old.meaning(), self._patients(old))
 
     def close(self):
         self._db.close()
@@ -94,14 +133,30 @@ class PrivateCounter:
     def _patients(self, query: Query) -> set:
         return {row[0] for row in self._db.execute(*query_sql(query)).fetchall()}
 
+    def _is_safe(self, meaning, group: set) -> bool:
+        if len(group) < MIN_COUNT:
+            return False
+        # Two queries with the same patients tell that nobody fits one but not the other.
+        if any(group == other for known, other in self._answered.items() if known != meaning):
+            return False
+        return all(len(cell) >= MIN_COUNT for cell in split(self._cells, group))
+
+    def _remember(self, meaning, group: set):
+        self._answered[meaning] = group
+        self._cells = split(self._cells, group)
+
     def count(self, query: Query) -> int:
+        for c in query.criteria:
+            if (c.type, c.code) not in self._known:
+                raise UnknownTerm
         with self._lock:
-            group, key = self._patients(query), query.meaning()
-            others = (g for k, g in self._answered.items() if k != key)
-            if len(group) < MIN_COUNT or any(too_close(group, g) for g in others):
-                raise Refused
-            if key not in self._answered:
+            meaning = query.meaning()
+            if meaning not in self._answered:
+                group = self._patients(query)
+                if not self._is_safe(meaning, group):
+                    raise Refused
+                entry = {"dataset": self._dataset, "query": query.model_dump(exclude_defaults=True)}
                 with self._history.open("a") as f:  # save before answering
-                    f.write(query.model_dump_json(exclude_defaults=True) + "\n")
-                self._answered[key] = group
-            return len(group)
+                    f.write(json.dumps(entry) + "\n")
+                self._remember(meaning, group)
+            return len(self._answered[meaning])
