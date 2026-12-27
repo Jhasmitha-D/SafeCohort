@@ -8,6 +8,8 @@ import csv
 import re
 from pathlib import Path
 
+from .rules import count_rows
+
 # Every ingredient we have checked. A name outside this list is never trusted on its own.
 KNOWN = set((Path(__file__).parent / "ingredients.txt").read_text(encoding="utf-8").split("\n")) - {""}
 
@@ -140,3 +142,28 @@ def load_own_names(path):
             if own.setdefault(name, ingredient) != ingredient:
                 raise ValueError(f"{path}, line {rows.line_num}: {name} is listed with two ingredients")
     return own
+
+
+def name_prescriptions(con, own):
+    """Give every prescription a generic name, and list the names nobody has confirmed."""
+    # A blank description can't name a drug, so fall back to another row with the same code.
+    con.execute(
+        """UPDATE staged_medications s SET DESCRIPTION = coalesce(
+               (SELECT min(DESCRIPTION) FROM raw_medications r WHERE r.CODE = s.CODE), 'unknown')
+           WHERE DESCRIPTION IS NULL"""
+    )
+    found = con.execute(
+        "SELECT DISTINCT CODE, DESCRIPTION FROM staged_medications WHERE rule IS NULL ORDER BY ALL").fetchall()
+    con.execute("CREATE TEMP TABLE drug_names (CODE VARCHAR, DESCRIPTION VARCHAR, generic_name VARCHAR, how VARCHAR)")
+    drugs, refused = name_drugs(found, own)
+    if drugs:
+        con.executemany("INSERT INTO drug_names VALUES (?, ?, ?, ?)", drugs)
+    named = "FROM staged_medications JOIN drug_names USING (CODE, DESCRIPTION) WHERE rule IS NULL"
+    count_rows(con, "medications", "generic_name", "changed", f"SELECT count(*) {named} AND DESCRIPTION <> generic_name")
+    for how, action in [("name_from_code", "changed"), ("name_from_list", "changed"), ("name_unconfirmed", "flagged")]:
+        count_rows(con, "medications", how, action, f"SELECT count(*) {named} AND how = '{how}'")
+    con.execute(
+        f"""INSERT INTO unconfirmed_drugs
+            SELECT trim(CODE), DESCRIPTION, generic_name, count(*) {named} AND how = 'name_unconfirmed'
+            GROUP BY ALL ORDER BY count(*) DESC, DESCRIPTION""")
+    return refused

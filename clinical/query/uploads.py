@@ -4,13 +4,13 @@ import shutil
 import tempfile
 from pathlib import Path
 
-import duckdb
 from fastapi import FastAPI, HTTPException, Request
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from ..pipeline.privacy import LeakError
 from ..pipeline.run import build
 from ..pipeline.sources import InputError
+from ..pipeline.steps import StepError, failed_step
 
 FORM = Path(__file__).parent / "upload.html"
 
@@ -42,10 +42,10 @@ def add_uploads(app: FastAPI, counts, key: str, drug_names: str | None) -> None:
         try:
             with counts.replacing() as store:  # queries wait, because Windows can't replace an open file
                 summary = build(files, store, key, drug_names if drug_names and Path(drug_names).exists() else None)
-        except (InputError, LeakError, ValueError, OSError, duckdb.Error) as error:
+        except (InputError, LeakError, StepError, ValueError, OSError) as error:
             # Name the file, not the folder it was held in.
             why = re.sub(re.escape(str(folder)) + r"[\\/]\d+[\\/]", "", str(error))
-            raise HTTPException(400, f"Nothing was loaded: {why}")
+            raise HTTPException(400, f"Nothing was loaded. It stopped while {failed_step(error)}: {why}")
         finally:
             clear(folder)  # raw data isn't kept a moment longer than needed
         return {name: summary[name] for name in

@@ -10,6 +10,7 @@ from clinical.pipeline.drugs import generic_name
 from clinical.pipeline.privacy import LeakError
 from clinical.pipeline.run import build
 from clinical.pipeline.sources import TABLES, InputError
+from clinical.pipeline.steps import StepError, failed_step
 from clinical.query.engine import QUESTION, PrivateCounter
 from clinical.query.model import Query
 
@@ -389,3 +390,20 @@ def test_the_answer_says_whether_it_depends_on_cleaning(run, tmp_path, doubtful,
         # No other question gets a label, because labels could be compared to find a small group.
         diabetes = Query.model_validate({"criteria": [{"type": "diagnosis", "code": "44054006"}]})
         assert counter.cleaning_check(diabetes) is None
+
+
+def test_each_step_is_named_and_a_failure_says_where_it_happened(run, tmp_path, monkeypatch):
+    run(observations=[hba1c()]).close()
+    lines = []
+    build(tmp_path / "data-store", tmp_path / "store.duckdb", tmp_path / "key", say=lines.append)
+    assert "1. reading the files" in lines[0] and "3 rows" in lines[0]
+    assert "searching the store for leaks" in lines[-1]
+
+    before = (tmp_path / "store.duckdb").read_bytes()
+    monkeypatch.setattr("clinical.pipeline.run.clean_labs",
+                        lambda con: con.execute("SELECT 'Ann Lee, 1 Elm Street'::DATE"))
+    with pytest.raises(StepError) as failure:
+        build(tmp_path / "data-store", tmp_path / "store.duckdb", tmp_path / "key")
+    assert failed_step(failure.value) == "cleaning the lab results"
+    assert "Elm" not in str(failure.value) and "ConversionException" in str(failure.value)
+    assert (tmp_path / "store.duckdb").read_bytes() == before

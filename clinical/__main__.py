@@ -5,11 +5,10 @@ import sys
 import textwrap
 from pathlib import Path
 
-import duckdb
-
 from .pipeline.privacy import LeakError
 from .pipeline.run import build
 from .pipeline.sources import InputError
+from .pipeline.steps import StepError, failed_step
 from .query.engine import QUESTION, PrivateCounter, Refused
 from .query.model import Query
 
@@ -28,11 +27,12 @@ def main():
     own_names = args.drug_names if Path(args.drug_names).exists() else None
 
     try:
-        summary = build(args.data, args.out, args.key, own_names)
-    except (InputError, LeakError, ValueError, OSError, duckdb.Error) as error:
-        sys.exit(f"Stopped, nothing was written: {error}")
+        print("Steps")
+        summary = build(args.data, args.out, args.key, own_names, say=print)
+    except (InputError, LeakError, StepError, ValueError, OSError) as error:
+        sys.exit(f"Stopped while {failed_step(error)}, nothing was written: {error}")
 
-    print("How each file was read")
+    print("\nHow each file was read")
     for label, tables in summary["read"]:
         for table, rows in tables.items():
             print(f"  {label:<48}{table:<14}{rows:>10,} rows")

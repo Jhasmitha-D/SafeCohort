@@ -7,8 +7,10 @@ query/PRIVACY.md says why only this one question gets a label.
 
 Only our own choices are varied, never what the question itself says.
 """
-from ..query.engine import MIN_COUNT, query_sql
-from .clean import write_events, write_observations
+from ..query.engine import MIN_COUNT, QUESTION, query_sql
+from ..query.model import Query
+from .events import write_events
+from .labs import write_observations
 
 LARGE_SHARE = 0.05
 
@@ -30,12 +32,13 @@ CHOICES = {
 }
 
 
-def check_answer(con, question):
-    """Return "holds" or "sensitive", or None when there is no answer to release.
+def check_answer(con):
+    """Store and return "holds" or "sensitive", or None when there is no answer to release.
 
     It holds when, under every other choice, fewer than 10 patients would enter or leave the count, or
     fewer than 5% of it if that is more. A finer limit would say something about a small group.
     """
+    question = Query.model_validate_json(QUESTION.read_text())
     answer = _patients(con, question)
     if len(answer) < MIN_COUNT:
         return None
@@ -56,6 +59,7 @@ def check_answer(con, question):
         for table in choice:
             con.execute(f"DROP TABLE memory.recheck.{table}")
     con.execute("SET search_path = 'out,memory,temp'")
+    con.execute("INSERT INTO out.answer_check VALUES (?)", [label])
     return label
 
 

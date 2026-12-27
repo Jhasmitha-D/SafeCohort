@@ -7,6 +7,8 @@ import secrets
 import unicodedata
 from pathlib import Path
 
+from .sources import TABLES
+
 MAX_SHIFT_DAYS = 365
 REMOVED = "[removed]"
 
@@ -61,7 +63,17 @@ def load_key(path):
     return key.encode()
 
 
-def add_macros(con, key):
+def make_ids(con, key):
+    """Everything needed to make up IDs and shift dates, plus an ID for the dataset itself."""
+    _add_macros(con, key)
+    # Row order and file layout don't change it.
+    totals = [str(con.execute(
+        f"SELECT coalesce(sum(hash(t)), 0) FROM (SELECT * EXCLUDE (source, rn) FROM raw_{table}) t"
+    ).fetchone()[0]) for table in TABLES]
+    con.execute("INSERT INTO dataset SELECT made_up_dataset_id(?)", ["-".join(totals)])
+
+
+def _add_macros(con, key):
     """Define made_up_<column>() and shift_days() in SQL, each with its own secret.
 
     The hash is keyed, so nobody can rebuild the mapping by hashing known names or IDs.
