@@ -136,3 +136,26 @@ def test_a_missing_file_is_explained(tmp_path):
 ])
 def test_generic_names(text, generic):
     assert generic_name(text) == generic
+
+
+def test_risk_counts_patients_nobody_else_matches(run):
+    people = [[f"{n}", "1980-01-01", "", "", f"First{n}", f"Last{n}", f"{n} Elm Road", sex]
+              for n, sex in enumerate("FFM")]
+    risk = run(patients=people).execute("SELECT patients, unique_patients FROM privacy_risk").fetchall()
+    assert risk == [(3, 1)] * 3
+
+
+def test_the_demo_runs(capsys):
+    from clinical.demo import main
+    main()
+    shown = capsys.readouterr().out
+    assert shown.count("rejected,") == 7 and shown.count("Refused") == 3 and "stopped," in shown
+
+
+def test_the_page_and_quality_totals_are_served(run, tmp_path):
+    from fastapi.testclient import TestClient
+    from clinical.query.api import create_app
+    run(observations=[hba1c(), hba1c()]).close()
+    client = TestClient(create_app(str(tmp_path / "store.duckdb")))
+    assert "SafeCohort" in client.get("/").text
+    assert ["observations.csv", "repeated_row", "removed", 1] in client.get("/quality").json()["rules"]
