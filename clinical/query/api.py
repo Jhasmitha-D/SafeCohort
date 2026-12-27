@@ -1,14 +1,14 @@
 """POST a query to /count and get back a count or a refusal, never a record."""
-import json
 from pathlib import Path
 
 import duckdb
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse
 
 from .engine import PrivateCounter, Refused
 from .model import Query
+from .pages import add_pages, error_reply
 
 PAGE = Path(__file__).parent / "page.html"
 MAX_BODY = 10_000  # bytes, far more than ten criteria need
@@ -31,7 +31,7 @@ class LimitBody:
             body += message.get("body", b"")
             more = message.get("more_body", False)
             if len(body) > MAX_BODY:
-                return await Response("The query is too long.", 413)(scope, receive, send)
+                return await error_reply(Request(scope), 413, "The query is too long.")(scope, receive, send)
         parts = [{"type": "http.request", "body": body, "more_body": False}]
 
         async def replay():
@@ -45,11 +45,21 @@ def create_app(store: str, history: str | None = None, notice: str = "") -> Fast
     app = FastAPI(title="Private patient counts")
     app.add_middleware(LimitBody)
 
+    def readable(*tables):
+        with duckdb.connect(store, read_only=True) as db:
+            for table in tables:
+                db.execute(f"SELECT 1 FROM {table} LIMIT 1")
+
+    add_pages(app, {
+        "Patient data": lambda: readable("patients", "conditions", "medications", "observations"),
+        "Privacy and quality reports": lambda: readable("rule_counts", "privacy_risk"),
+    })
+
     @app.exception_handler(RequestValidationError)
-    def invalid(_, error):
-        # Say what is wrong without echoing the input. ASCII JSON can carry any character.
+    def invalid(request, error):
+        # Say what is wrong without echoing the input.
         detail = [{"loc": e["loc"], "msg": e["msg"]} for e in error.errors()]
-        return Response(json.dumps({"detail": detail}), 422, media_type="application/json")
+        return error_reply(request, 422, detail)
 
     @app.post("/count")
     def count(query: Query) -> dict[str, int]:

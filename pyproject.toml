@@ -16,7 +16,7 @@ build-backend = "setuptools.build_meta"
 include = ["clinical*"]
 
 [tool.setuptools.package-data]
-clinical = ["*.sql", "query/*.json", "query/*.html"]
+clinical = ["*.sql", "query/*.json", "query/*.html", "query/*.css"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
