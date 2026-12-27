@@ -1,5 +1,6 @@
-"""Run the whole pipeline: folder of CSV files in, one de-identified DuckDB store out."""
+"""Run the whole pipeline: CSV files in, one de-identified DuckDB store out."""
 
+import json
 from pathlib import Path
 
 import duckdb
@@ -10,10 +11,11 @@ from .privacy import check_no_leaks, load_key
 from .risk import score_risk
 
 SCHEMA = Path(__file__).parent.parent / "schema.sql"
+QUESTION = SCHEMA.parent / "query" / "research_question.json"
 
 
-def build(data_folder, store_path, key_path):
-    """Build the store. It only appears at store_path once every step, leak check included, passes."""
+def build(data, store_path, key_path):
+    """Build the store from one path or a list of them. It only appears at store_path once every step, leak check included, passes."""
     store_path = Path(store_path)
     store_path.parent.mkdir(parents=True, exist_ok=True)
     draft = store_path.with_name(store_path.name + ".draft")
@@ -27,11 +29,12 @@ def build(data_folder, store_path, key_path):
         con.execute("USE out")
         con.execute(SCHEMA.read_text())
         con.execute("SET search_path = 'out,memory,temp'")
-        load_raw(con, data_folder)
+        files = load_raw(con, [data] if isinstance(data, (str, Path)) else data)
         clean_all(con, key)
         score_risk(con)
         check_no_leaks(con)
-        summary = summarise(con)
+        lost_from_answer = count_losses(con)
+        summary = {**files, **summarise(con), "lost_from_answer": lost_from_answer}
         con.execute("USE memory")
         con.execute("DETACH out")
         draft.replace(store_path)
@@ -41,10 +44,34 @@ def build(data_folder, store_path, key_path):
         draft.unlink(missing_ok=True)
 
 
+def count_losses(con):
+    """Total the lost rows per file. Return how many could have changed the research question."""
+    con.execute(
+        """UPDATE out.input_files f SET
+               repeated = (SELECT count(*) FROM out.rejected_rows r
+                           WHERE r.source_file = f.source_file AND rule = 'repeated_row'),
+               lost = (SELECT count(*) FROM out.rejected_rows r
+                       WHERE r.source_file = f.source_file AND rule <> 'repeated_row')"""
+    )
+    codes = {c["type"]: c["code"] for c in json.loads(QUESTION.read_text())["criteria"]}
+    lost = "rule <> 'repeated_row' AND (CODE IS NULL OR"
+    return con.execute(
+        f"""SELECT (SELECT count(*) FROM out.rejected_rows
+                    WHERE rule IN ('unreadable_row', 'unknown_record'))
+                 + (SELECT count(*) FROM staged_patients WHERE rule <> 'repeated_row')
+                 + (SELECT count(*) FROM staged_conditions WHERE {lost} trim(CODE) = ?))
+                 + (SELECT count(*) FROM staged_medications WHERE {lost} DESCRIPTION IS NULL
+                                                              OR contains(lower(DESCRIPTION), ?)))
+                 + (SELECT count(*) FROM staged_observations WHERE {lost} CODE = ?))""",
+        [codes["diagnosis"], codes["drug"], codes["lab"]],
+    ).fetchone()[0]
+
+
 def summarise(con):
     tables = ["patients", "conditions", "medications", "observations"]
     return {
         "kept": {t: con.execute(f"SELECT count(*) FROM out.{t}").fetchone()[0] for t in tables},
+        "files": con.execute("SELECT * FROM out.input_files ORDER BY source_file").fetchall(),
         "rules": con.execute(
             "SELECT * FROM out.rule_counts ORDER BY source_file, action, rule"
         ).fetchall(),

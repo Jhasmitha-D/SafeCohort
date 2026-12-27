@@ -10,7 +10,7 @@ from pathlib import Path
 import duckdb
 from pydantic import ValidationError
 
-from .pipeline.load import COLUMNS
+from .pipeline.sources import TABLES
 from .pipeline.privacy import LeakError
 from .pipeline.run import build
 from .query.engine import PrivateCounter, Refused
@@ -39,7 +39,7 @@ def write_folder(folder, observations):
     folder.mkdir()
     for name, rows in tables.items():
         with open(folder / f"{name}.csv", "w", newline="") as f:
-            csv.writer(f).writerows([COLUMNS[name], *rows])
+            csv.writer(f).writerows([TABLES[name], *rows])
 
 
 BAD_ROWS = [

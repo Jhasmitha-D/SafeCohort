@@ -55,25 +55,24 @@ def _reject(con, name):
     con.executemany("INSERT INTO reasons VALUES (?, ?)", list(REASONS.items()))
     con.execute(
         f"""INSERT INTO rejected_rows
-            SELECT '{name}.csv', rn, rule, reason FROM staged_{name} JOIN reasons USING (rule)
-            ORDER BY rn"""
+            SELECT source, rn, rule, reason FROM staged_{name} JOIN reasons USING (rule)
+            ORDER BY source, rn"""
     )
     con.execute(
-        """INSERT INTO rule_counts
-           SELECT source_file, rule, 'removed', count(*) FROM rejected_rows
-           WHERE source_file = ? GROUP BY ALL ORDER BY rule""",
-        [f"{name}.csv"],
+        f"""INSERT INTO rule_counts
+            SELECT '{name}.csv', rule, 'removed', count(*) FROM staged_{name}
+            WHERE rule IS NOT NULL GROUP BY ALL ORDER BY rule"""
     )
 
 
 def _patients(con, key):
     con.execute(
         """CREATE TEMP TABLE staged_patients AS
-           SELECT rn, patient, birth, death, gender,
+           SELECT source, rn, patient, birth, death, gender,
                   CASE WHEN patient IS NULL OR BIRTHDATE IS NULL THEN 'blank_field'
                        WHEN birth IS NULL THEN 'impossible_date'
                        WHEN birth > current_date THEN 'future_date'
-                       WHEN row_number() OVER (PARTITION BY patient ORDER BY birth IS NULL, rn) > 1
+                       WHEN row_number() OVER (PARTITION BY patient ORDER BY birth IS NULL, source, rn) > 1
                        THEN 'repeated_row' END AS rule
            FROM (SELECT *, nullif(lower(trim(Id)), '') AS patient, to_day(BIRTHDATE) AS birth,
                         CASE WHEN upper(GENDER) IN ('F', 'M') THEN upper(GENDER) END AS gender,
@@ -120,7 +119,7 @@ def _events(con, name, date_column):
                 SELECT *, CASE {_date_rules(date_column)} END AS broken FROM parsed
             )
             SELECT * EXCLUDE broken, coalesce(broken, CASE WHEN row_number() OVER (
-                PARTITION BY broken, patient_id, CODE, START, STOP ORDER BY rn) > 1
+                PARTITION BY broken, patient_id, CODE, START, STOP ORDER BY source, rn) > 1
                 THEN 'repeated_row' END) AS rule
             FROM checked"""
     )
@@ -224,7 +223,7 @@ def _observations(con):
                 FROM converted
             )
             SELECT * EXCLUDE broken, coalesce(broken, CASE WHEN row_number() OVER (
-                PARTITION BY broken, patient_id, CODE, DATE, VALUE, unit ORDER BY rn) > 1
+                PARTITION BY broken, patient_id, CODE, DATE, VALUE, unit ORDER BY source, rn) > 1
                 THEN 'repeated_row' END) AS rule
             FROM checked"""
     )

@@ -50,12 +50,10 @@ def shift_days(key, patient):
 
 def check_no_leaks(con):
     """Compare every distinct text in the output with every identifying value in the input."""
-    present = {row[0] for row in con.execute("DESCRIBE raw_patients").fetchall()}
     secret = set()
     for column in IDENTIFYING:
-        if column in present:
-            rows = con.execute(f'SELECT DISTINCT lower(trim("{column}")) FROM raw_patients').fetchall()
-            secret.update(value for (value,) in rows if value)
+        rows = con.execute(f'SELECT DISTINCT lower(trim("{column}")) FROM raw_patients').fetchall()
+        secret.update(value for (value,) in rows if value)
 
     columns = con.execute(
         """SELECT table_name, column_name FROM duckdb_columns()

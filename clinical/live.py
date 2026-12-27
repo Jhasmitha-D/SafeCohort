@@ -7,7 +7,7 @@ from pathlib import Path
 
 import uvicorn
 
-from .pipeline.load import COLUMNS
+from .pipeline.sources import TABLES
 from .pipeline.run import build
 from .query.api import create_app
 from .query.engine import PrivateCounter
@@ -24,7 +24,7 @@ def write_sample(folder):
 
     Another 30 have a high HbA1c without diabetes, so "any high HbA1c" is a different group.
     """
-    tables = {name: [] for name in COLUMNS}
+    tables = {name: [] for name in TABLES}
     for n in range(300):
         who = f"00000000-0000-0000-0000-{n:012d}"
         tables["patients"].append([who, f"{1940 + n % 50}-03-01", "", "FM"[n % 2]])
@@ -39,7 +39,7 @@ def write_sample(folder):
     folder.mkdir()
     for name, rows in tables.items():
         with open(folder / f"{name}.csv", "w", newline="") as f:
-            csv.writer(f).writerows([COLUMNS[name], *rows])
+            csv.writer(f).writerows([TABLES[name], *rows])
 
 
 def prepare(folder):

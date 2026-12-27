@@ -11,10 +11,9 @@ DIAGNOSES = """
 
 
 def score_risk(con):
-    con.execute("ALTER TABLE raw_patients ADD COLUMN IF NOT EXISTS CITY VARCHAR")
     _score(con, "raw files", "birth date, sex and city",
            """SELECT BIRTHDATE, GENDER, CITY FROM raw_patients
-              WHERE rn IN (SELECT rn FROM staged_patients WHERE rule IS NULL)""")
+              WHERE (source, rn) IN (SELECT (source, rn) FROM staged_patients WHERE rule IS NULL)""")
     _score(con, "this store", "sex and age at the latest record",
            f"""SELECT gender, max(age) AS age FROM out.patients LEFT JOIN ({EVENTS}) USING (patient_id)
                GROUP BY patient_id, gender""")

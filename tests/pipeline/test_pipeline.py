@@ -6,9 +6,9 @@ import duckdb
 import pytest
 
 from clinical.pipeline.drugs import generic_name
-from clinical.pipeline.load import COLUMNS, InputError
 from clinical.pipeline.privacy import LeakError
 from clinical.pipeline.run import build
+from clinical.pipeline.sources import TABLES, InputError
 
 ANN = "aaaaaaaa-0000-0000-0000-000000000001"
 BOB = "bbbbbbbb-0000-0000-0000-000000000002"
@@ -34,7 +34,7 @@ def run(tmp_path):
         }
         folder = tmp_path / f"data-{name}"
         folder.mkdir()
-        for table, columns in {**COLUMNS, "patients": PATIENT_COLUMNS}.items():
+        for table, columns in {**TABLES, "patients": PATIENT_COLUMNS}.items():
             with open(folder / f"{table}.csv", "w", newline="") as f:
                 csv.writer(f).writerows([columns, *rows[table]])
                 f.write(extra if table == "observations" else "")
@@ -122,7 +122,7 @@ def test_the_rejection_log_holds_no_raw_values(run):
 
 
 def test_a_missing_file_is_explained(tmp_path):
-    with pytest.raises(InputError, match="patients.csv"):
+    with pytest.raises(InputError, match="no patient data"):
         build(tmp_path, tmp_path / "store.duckdb", tmp_path / "key")
 
 

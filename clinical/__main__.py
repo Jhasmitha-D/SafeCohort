@@ -1,4 +1,4 @@
-"""python -m clinical DATA_FOLDER   Build the store, then answer the research question."""
+"""python -m clinical DATA [DATA ...]   Build the store, then answer the research question."""
 
 import argparse
 import sys
@@ -6,9 +6,9 @@ from pathlib import Path
 
 import duckdb
 
-from .pipeline.load import InputError
 from .pipeline.privacy import LeakError
 from .pipeline.run import build
+from .pipeline.sources import InputError
 from .query.engine import PrivateCounter, Refused
 from .query.model import Query
 
@@ -17,7 +17,8 @@ QUESTION = Path(__file__).parent / "query" / "research_question.json"
 
 def main():
     parser = argparse.ArgumentParser(prog="python -m clinical")
-    parser.add_argument("data", help="folder holding the four CSV files")
+    parser.add_argument("data", nargs="+",
+                        help="a folder, a zip or CSV files. Tables can be split or combined")
     parser.add_argument("--out", default="out/clinical.duckdb", help="where to write the store")
     parser.add_argument("--key", default="clinical.key",
                         help="secret key file, made on first use. Keep it private and keep it safe: "
@@ -29,7 +30,19 @@ def main():
     except (InputError, LeakError, ValueError, OSError, duckdb.Error) as error:
         sys.exit(f"Stopped, nothing was written: {error}")
 
-    print("Rows kept")
+    print("How each file was read")
+    for label, tables in summary["read"]:
+        for table, rows in tables.items():
+            print(f"  {label:<48}{table:<14}{rows:>10,} rows")
+    for label, reason in summary["skipped"]:
+        print(f"  {label:<48}not used: {reason}")
+
+    print(f"\n{'Rows lost':<50}{'read':>10}{'repaired':>10}{'repeats':>10}{'lost':>10}")
+    for label, read, repaired, repeated, lost in summary["files"]:
+        share = lost / read if read else 0
+        print(f"  {label:<48}{read:>10,}{repaired:>10,}{repeated:>10,}{lost:>10,} ({share:.2%})")
+
+    print("\nRows kept")
     for table, rows in summary["kept"].items():
         print(f"  {table:<14}{rows:>10,}")
     print("\nRows affected by each rule")
@@ -46,6 +59,9 @@ def main():
         print(" ", PrivateCounter(args.out).count(Query.model_validate_json(QUESTION.read_text())))
     except Refused as refusal:
         print(" ", refusal)
+    if summary["lost_from_answer"]:
+        print(f"  Warning: {summary['lost_from_answer']:,} rejected row(s) could have changed this answer. "
+              "Their reasons are in the rejected_rows table.")
     print(f"\nStore: {args.out}")
 
 

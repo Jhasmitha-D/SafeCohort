@@ -42,7 +42,7 @@ CREATE TABLE observations (
 -- Removed rows. Never holds raw values, names or original IDs.
 CREATE TABLE rejected_rows (
     source_file VARCHAR NOT NULL,
-    row_number  BIGINT NOT NULL,    -- data row in the source file, from 1
+    row_number  BIGINT NOT NULL,    -- line in the file, not counting the header
     rule        VARCHAR NOT NULL,
     reason      VARCHAR NOT NULL
 );
@@ -61,4 +61,13 @@ CREATE TABLE privacy_risk (
     known_details   VARCHAR NOT NULL,
     patients        BIGINT NOT NULL,
     unique_patients BIGINT NOT NULL    -- patients nobody else matches
+);
+
+-- What happened to every row of every file. Repeats lose nothing, because one copy is kept.
+CREATE TABLE input_files (
+    source_file VARCHAR NOT NULL,
+    rows_read   BIGINT NOT NULL,
+    repaired    BIGINT NOT NULL,
+    repeated    BIGINT NOT NULL DEFAULT 0,
+    lost        BIGINT NOT NULL DEFAULT 0
 );
