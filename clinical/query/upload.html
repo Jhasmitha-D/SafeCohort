@@ -1,21 +1,72 @@
 <section class="card editor" id="load">
   <h2>Load a dataset</h2>
-  <p>Drop in the zip, or one or more CSV files. They are cleaned and de-identified on this computer,
-    and the raw files are deleted straight afterwards.</p>
-  <input type="file" id="files" accept=".zip,.csv" multiple aria-label="Zip or CSV files">
+  <p>Choose the folder that holds the CSV files, or drop it here. A zip can be dropped too. The
+    files are cleaned and de-identified on this computer, and the raw copies are deleted straight
+    afterwards.</p>
+  <input type="file" id="folder" webkitdirectory hidden>
+  <button id="choose">Choose folder</button>
+  <p id="chosen" aria-live="polite">No folder chosen yet.</p>
   <button class="main" id="send">Clean and load</button>
   <div id="loaded" aria-live="polite"></div>
 </section>
 <script>
 {
-  const box = document.getElementById("load"), files = document.getElementById("files");
+  const box = document.getElementById("load"), folder = document.getElementById("folder");
+  let chosen = [];
   const say = (...lines) => document.getElementById("loaded").replaceChildren(
     ...lines.map((text) => Object.assign(document.createElement("p"), { textContent: text })));
   box.ondragover = (event) => { event.preventDefault(); box.classList.add("over"); };
   box.ondragleave = () => box.classList.remove("over");
   box.ondrop = (event) => {
-    event.preventDefault(); box.classList.remove("over");
-    files.files = event.dataTransfer.files;
+    event.preventDefault();
+    box.classList.remove("over");
+    const entries = [...event.dataTransfer.items].map((item) => item.webkitGetAsEntry());
+    readAll(entries.filter(Boolean))
+      .then((files) => choose(files, entries[0]?.name))
+      .catch(() => say("That couldn't be read. Try the Choose folder button."));
+  };
+  document.getElementById("choose").onclick = () => folder.click();
+  folder.onchange = () => {
+    const files = [...folder.files].map((file) => ({ file, path: file.webkitRelativePath }));
+    if (files.length) choose(files, files[0].path.split("/")[0]);
+    folder.value = "";
+  };
+
+  // Like the command, use the CSV files in the folder itself, or in its subfolders if it has none.
+  const choose = (files, name) => {
+    const depth = ({ path }) => path.split("/").length;
+    const zips = files.filter(({ file, path }) => /\.zip$/i.test(file.name) && !path.includes("/"));
+    const tables = files.filter(({ file }) => /^[^.].*\.csv$/i.test(file.name));
+    const top = tables.filter((each) => depth(each) <= 2);
+    chosen = [...zips, ...(top.length ? top : tables)]
+      .sort((one, other) => (one.path < other.path ? -1 : 1));
+    const unused = tables.length + zips.length - chosen.length;
+    const found = `${chosen.length} ${chosen.length === 1 ? "file" : "files"}`;
+    document.getElementById("chosen").textContent = chosen.length
+      ? `${name}: ${found} to load.`
+        + (unused ? ` ${unused} more in subfolders won't be used.` : "")
+      : `${name} has no CSV files. Choose the folder that holds them. `
+        + "If you have a zip, drop the zip itself here.";
+    say();
+  };
+  const readAll = async (entries) => {
+    const files = [];
+    for (const entry of entries) {
+      if (entry.isDirectory) files.push(...await readAll(await list(entry.createReader())));
+      else {
+        const file = await new Promise((done, failed) => entry.file(done, failed));
+        files.push({ file, path: entry.fullPath.slice(1) });
+      }
+    }
+    return files;
+  };
+  const list = async (reader) => {
+    const entries = [];
+    while (true) {  // browsers hand over at most 100 at a time
+      const some = await new Promise((done, failed) => reader.readEntries(done, failed));
+      if (!some.length) return entries;
+      entries.push(...some);
+    }
   };
   const put = async (path, body) => {
     const reply = await fetch(path, { method: "PUT", body });
@@ -54,10 +105,10 @@
     return lines;
   };
   document.getElementById("send").onclick = async (event) => {
-    if (!files.files.length) return say("Choose a zip or CSV files first.");
+    if (!chosen.length) return say("Choose a folder with CSV files first.");
     event.target.disabled = true;
     try {
-      for (const [number, file] of [...files.files].entries()) {
+      for (const [number, { file }] of chosen.entries()) {
         say(`Sending ${file.name}...`);
         await put(`upload?number=${number}&name=${encodeURIComponent(file.name)}`, file);
       }

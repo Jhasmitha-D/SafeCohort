@@ -78,3 +78,15 @@ def test_odd_file_names_are_harmless(client, name):
     assert client.put(f"/upload?number=0&name={name}", content=b"a,b\n1,2\n").status_code == 200
     reply = client.put("/build")
     assert reply.status_code == 400 and "safecohort-" not in reply.text
+
+
+def test_files_with_the_same_name_from_two_subfolders_are_both_read(client, dataset):
+    half = (dataset / "patients.csv").read_text().splitlines(keepends=True)
+    others = [dataset / f"{table}.csv" for table in ("conditions", "medications", "observations")]
+    parts = [("patients.csv", "".join(half[:30])), ("patients.csv", "".join(half[:1] + half[30:]))]
+    parts += [(path.name, path.read_text()) for path in others]
+    for number, (name, text) in enumerate(parts):
+        assert client.put(f"/upload?number={number}&name={name}", content=text).is_success
+    summary = client.put("/build").json()
+    assert sum(tables.get("patients", 0) for _, tables in summary["read"]) == 62
+    assert ask(client).json() == {"count": 40}

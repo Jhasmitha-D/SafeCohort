@@ -16,15 +16,16 @@ revealing anyone. Everything runs on your own computer.
 
    The first start takes about a minute, because it installs what it needs into this folder. Your
    browser then opens http://localhost:8000.
-4. Under **Load a dataset**, choose the dataset's zip or its CSV files, and press **Clean and
-   load**. It takes about half a minute. The data isn't in this repository. Use the zip the
-   hackathon supplied.
+4. Unzip the dataset the hackathon supplied. It isn't in this repository. Under **Load a dataset**,
+   press **Choose folder** and pick the unzipped folder, or drop it on the page. If the browser asks
+   whether to upload the files, say yes: they only go to the program on your own computer. Then
+   press **Clean and load**. It takes about half a minute.
 5. Press **Research question**. With the supplied dataset the answer is **66**.
 
 Keep the black window open while you use the page. Close it to stop.
 
-Shortcut: drop the zip on `start.bat`, or run `sh start.sh PATH_TO_ZIP`, to load the data and open
-the page in one go.
+Shortcut: drop the folder on `start.bat`, or run `sh start.sh PATH_TO_FOLDER`, to load the data and
+open the page in one go. The zip works too, here and when dropped on the page.
 
 ### If something goes wrong
 
@@ -33,7 +34,8 @@ the page in one go.
 | "SafeCohort needs Python 3.11 or newer" | Install Python as in step 1, then start again |
 | Windows shows "Windows protected your PC" | Press **More info**, then **Run anyway**. It appears for any downloaded `.bat` file |
 | "The install failed" | Check your internet connection. It is only needed for the first start |
-| "Load a dataset first", or the data is from an older version | Load the zip again on the page |
+| "Load a dataset first", or the data is from an older version | Load the folder again on the page |
+| "has no CSV files" | Pick the folder that holds the CSV files. A zip has to be unzipped first, or dropped on the page |
 | "clinical.duckdb is in use" or "already open in another window" | Close the other SafeCohort window, or press Ctrl+C in it, and start again |
 | "Refused" | Not a fault: that count could reveal someone. The page says why and what to try |
 

@@ -1,5 +1,5 @@
 @echo off
-rem Double-click to open SafeCohort, or drop a zip, folder or CSV files on this file to load them.
+rem Double-click to open SafeCohort, or drop the dataset folder (or its zip) on this file.
 setlocal
 set "FOUND="
 for %%P in (py python python3) do if not defined FOUND (

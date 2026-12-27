@@ -39,7 +39,7 @@ def add_uploads(app: FastAPI, counts, key: str, drug_names: str | None) -> None:
     def start_build() -> dict:
         files = sorted(folder.glob("*/*"), key=lambda path: int(path.parent.name))
         if not files:
-            raise HTTPException(400, "Choose a zip or CSV files first.")
+            raise HTTPException(400, "Choose a folder with CSV files first.")
         try:
             with counts.replacing() as store:
                 own_names = drug_names if drug_names and Path(drug_names).exists() else None
