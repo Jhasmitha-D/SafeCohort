@@ -2,17 +2,15 @@
 
 import argparse
 import sys
-from pathlib import Path
+import textwrap
 
 import duckdb
 
 from .pipeline.privacy import LeakError
 from .pipeline.run import build
 from .pipeline.sources import InputError
-from .query.engine import PrivateCounter, Refused
+from .query.engine import QUESTION, PrivateCounter, Refused
 from .query.model import Query
-
-QUESTION = Path(__file__).parent / "query" / "research_question.json"
 
 
 def main():
@@ -46,13 +44,20 @@ def main():
     for table, rows in summary["kept"].items():
         print(f"  {table:<14}{rows:>10,}")
     print("\nRows affected by each rule")
+    unused = {}
     for source, rule, action, rows in summary["rules"]:
-        print(f"  {source:<18}{rule:<22}{action:<9}{rows:>10,}")
+        if rows:
+            print(f"  {source:<18}{rule:<24}{action:<9}{rows:>10,}")
+        else:
+            unused.setdefault(source, []).append(rule)
+    for source, rules in unused.items():
+        print(textwrap.fill(f"0 rows for: {', '.join(rules)}", 100, initial_indent=f"  {source:<18}",
+                            subsequent_indent=" " * 20))
 
     print("\nPatients singled out by someone who knows their")
     for dataset, details, patients, unique in summary["risk"]:
-        share = unique / patients if patients else 0
-        print(f"  {details + ', from ' + dataset:<48}{unique:>6,} of {patients:,} ({share:.0%})")
+        found = "under 10" if unique is None else f"{unique:,}"
+        print(f"  {details + ', from ' + dataset:<48}{found:>8} of {patients:,}")
 
     print("\nAdults with type 2 diabetes and an HbA1c above 5.7% after starting metformin")
     try:

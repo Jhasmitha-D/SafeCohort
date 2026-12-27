@@ -25,7 +25,7 @@ def _score(con, dataset, details, people):
     """`people` gives one row per patient. Equal rows are patients who can't be told apart."""
     con.execute(
         f"""INSERT INTO out.privacy_risk
-            SELECT ?, ?, coalesce(sum(n), 0), count(*) FILTER (WHERE n = 1)
+            SELECT ?, ?, coalesce(sum(n), 0), CASE WHEN count(*) FILTER (WHERE n = 1) >= 10 THEN count(*) FILTER (WHERE n = 1) END
             FROM (SELECT count(*) AS n FROM ({people}) p GROUP BY p)""",
         [dataset, details],
     )
