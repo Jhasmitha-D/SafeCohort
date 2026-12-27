@@ -26,10 +26,24 @@ With the same key, the same patient always gets the same made-up ID.
 
 ```
 python -m clinical.demo PATH_TO_DATA                # the answer with 14 bad rows added, then attacks
-python -m clinical.query out/clinical.duckdb        # web page and count API on localhost:8000
+python -m clinical.query --uploads                  # page and count API on localhost:8000
 python -m clinical.live                             # public demo, needs no dataset
 python scripts/verify_answer.py PATH_TO_DATA_FOLDER # second, independent answer
 python -m pytest                                    # all tests, including the bad inputs
+```
+
+With `--uploads`, the page can also load a dataset: drop in the zip or CSVs, see what was repaired or
+rejected, then ask questions. That server only listens on your own computer, and the raw files are
+deleted after each run. The public site never has uploads.
+
+**New drug names.** A name outside our checked list (`clinical/pipeline/ingredients.txt`) is confirmed
+when its drug code belongs to a drug we know. Any other is listed after the run with its code and row
+count, and never guessed. Someone who knows drugs can add it to `drug_names.csv`, which every later run
+reads. An entry is refused if a drug code contradicts it, or if the ingredient itself is unknown.
+
+```
+name,ingredient
+glucofage xr,metformin
 ```
 
 `/status` shows whether each part of a running server works. The live demo uses the port in the `PORT`
@@ -57,6 +71,10 @@ Rows are counts on the supplied dataset. Every run lists every rule, even at 0.
 | Dates in other formats | Rewrite as year-month-day | One format everywhere | 0 |
 | 03/04/2020, where either order works | Use the order of the other dates in that file, else reject | A wrong guess moves the date by months | 0 |
 | Drug names | Reduce to generic ingredients | Brands and strengths hide the same drug | 371,117 |
+| Drug name we don't know | Use its drug code, else your list, else flag it | A wrong ingredient gives a wrong count | 0 |
+| Code saved as 44054006.0 by a spreadsheet | Drop the `.0` | It is the same code | 0 |
+| Same patient listed twice, same birth date | Keep the first | Only the details differ | 0 |
+| Same patient listed with two birth dates | Reject both, and warn | No age can be trusted | 0 |
 | Same patient, time, code, value and unit again | Keep the first | It is the same event, even if the billing differs | 1,364 |
 | Same patient, time and code, different value | Keep all, flag | We can't tell which one is right | 2,146 |
 | Blank stop date | Keep, flag | Still ongoing, or not recorded | 33,826 |
@@ -70,7 +88,6 @@ Rows are counts on the supplied dataset. Every run lists every rule, even at 0.
 | Any other unit, or a value outside the believable range | Reject | We don't guess | 0 |
 | Images and waveforms in ECG rows | Keep the row, drop the content | Can't be counted, and an ECG can identify someone | 2,144 |
 | Name, address, ID, date or phone number in free text | Replace the text with `[removed]` | It could identify someone | 0 |
-| Dates from the 90th birthday on | Keep the order, hide the gaps | The gaps would show an age over 90 | 267,398 |
 
 Every rejected row is in the `rejected_rows` table with its file, row number and reason, but never
 its content. Totals per rule are in `rule_counts`, and per file in `input_files`.
@@ -81,7 +98,8 @@ its content. Totals per rule are in `rule_counts`, and per file in `input_files`
   made-up ID from a keyed hash. The same original always gets the same made-up ID.
 - All of a patient's dates move back by the same secret number of days, from 1 to 365.
 - Ages are worked out on the real dates before shifting, because a shift can move an event across a
-  birthday. No birth date is stored, and ages of 90 or more are stored as 90.
+  birthday. No birth date is stored, and ages of 90 or more are stored as 90. Every gap between a patient's
+  dates stays exact, so the gaps can still suggest an age over 90. That is one reason the store stays private.
 - Identifying text is removed from notes and descriptions. The finished store is then searched again,
   and one match stops the run with nothing written.
 - Counts are limited as explained in [clinical/query/PRIVACY.md](clinical/query/PRIVACY.md).

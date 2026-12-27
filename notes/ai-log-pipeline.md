@@ -15,4 +15,5 @@ Changed or rejected:
 - An audit found that one unclosed quote made DuckDB swallow 15,876 rows without a word. Lines are now checked one by one before loading.
 - Names, addresses and other IDs were dropped at first. The brief says replace, so they now get made-up IDs.
 - The first leak check missed a plain surname in a note, and a city called Normal would have stopped a good run. Both have tests now.
-- Dates after the 90th birthday still showed how old someone was, because the gaps were real.
+- Hid the gaps between dates after the 90th birthday. That broke the brief's rule of one equal shift, so it was undone and is stated as a limit.
+- Two rows for one patient with different birth dates were logged as identical copies. Both are now rejected with a warning.
