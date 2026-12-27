@@ -54,3 +54,11 @@ CREATE TABLE rule_counts (
     action      VARCHAR NOT NULL,   -- 'removed', 'changed' or 'flagged' (kept as is)
     row_count   BIGINT NOT NULL
 );
+
+-- How many patients one set of known details would single out, before and after.
+CREATE TABLE privacy_risk (
+    dataset         VARCHAR NOT NULL,  -- 'raw files' or 'this store'
+    known_details   VARCHAR NOT NULL,
+    patients        BIGINT NOT NULL,
+    unique_patients BIGINT NOT NULL    -- patients nobody else matches
+);

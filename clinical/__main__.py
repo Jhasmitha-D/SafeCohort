@@ -36,6 +36,11 @@ def main():
     for source, rule, action, rows in summary["rules"]:
         print(f"  {source:<18}{rule:<22}{action:<9}{rows:>10,}")
 
+    print("\nPatients singled out by someone who knows their")
+    for dataset, details, patients, unique in summary["risk"]:
+        share = unique / patients if patients else 0
+        print(f"  {details + ', from ' + dataset:<48}{unique:>6,} of {patients:,} ({share:.0%})")
+
     print("\nAdults with type 2 diabetes and an HbA1c above 5.7% after starting metformin")
     try:
         print(" ", PrivateCounter(args.out).count(Query.model_validate_json(QUESTION.read_text())))
@@ -44,4 +49,5 @@ def main():
     print(f"\nStore: {args.out}")
 
 
-main()
+if __name__ == "__main__":
+    main()

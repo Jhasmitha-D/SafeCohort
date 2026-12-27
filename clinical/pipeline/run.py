@@ -7,6 +7,7 @@ import duckdb
 from .clean import clean_all
 from .load import load_raw
 from .privacy import check_no_leaks, load_key
+from .risk import score_risk
 
 SCHEMA = Path(__file__).parent.parent / "schema.sql"
 
@@ -28,6 +29,7 @@ def build(data_folder, store_path, key_path):
         con.execute("SET search_path = 'out,memory,temp'")
         load_raw(con, data_folder)
         clean_all(con, key)
+        score_risk(con)
         check_no_leaks(con)
         summary = summarise(con)
         con.execute("USE memory")
@@ -46,4 +48,5 @@ def summarise(con):
         "rules": con.execute(
             "SELECT * FROM out.rule_counts ORDER BY source_file, action, rule"
         ).fetchall(),
+        "risk": con.execute("SELECT * FROM out.privacy_risk").fetchall(),
     }
