@@ -1,13 +1,28 @@
-"""Turn a prescription description into its generic ingredients.
+"""Turn a prescription description into its generic ingredients, and check the result.
 
 '24 HR Metformin hydrochloride 500 MG Extended Release Oral Tablet' -> 'metformin'
 Combinations list every ingredient in alphabetical order: 'acetaminophen / oxycodone'.
 """
 
+import csv
 import re
+from pathlib import Path
+
+# Every ingredient we have checked. A name outside this list is never trusted on its own.
+KNOWN = set((Path(__file__).parent / "ingredients.txt").read_text(encoding="utf-8").split("\n")) - {""}
 
 # Brand names carry no ingredient in their description, so they need a lookup.
 BRANDS = {
+    "glucophage": "metformin",
+    "lipitor": "atorvastatin",
+    "zocor": "simvastatin",
+    "plavix": "clopidogrel",
+    "coumadin": "warfarin",
+    "norvasc": "amlodipine",
+    "zestril": "lisinopril",
+    "tylenol": "acetaminophen",
+    "advil": "ibuprofen",
+    "aleve": "naproxen",
     "camila": "norethindrone",
     "errin": "norethindrone",
     "jolivette": "norethindrone",
@@ -66,3 +81,61 @@ def _ingredient(text):
     if text not in KEEP_WHOLE:
         text = " ".join(re.sub(SALTS, "", text).split()) or text
     return ALIASES.get(text, text)
+
+
+def is_known(name):
+    return set(name.split(" / ")) <= KNOWN
+
+
+def name_drugs(found, own):
+    """Name each (code, description), and say how the name was confirmed.
+
+    A new name is confirmed by another product with the same drug code, or by the user's own list.
+    Anything else keeps the name as written and is marked as unconfirmed. It is never guessed.
+    Returns [(code, description, name, how)] and [(name, ingredient, why the entry isn't used)].
+    """
+    read = [(code, description, generic_name(description)) for code, description in found]
+    by_code = {}
+    for code, _, name in read:
+        if is_known(name):
+            by_code.setdefault(code.strip(), set()).add(name)
+    # A code used for two different drugs proves nothing.
+    by_code = {code: names.pop() for code, names in by_code.items() if len(names) == 1}
+
+    refused = {}
+    for name, ingredient in own.items():
+        if any(part not in KNOWN and own.get(part) != part for part in ingredient.split(" / ")):
+            refused[name] = "it is not a known ingredient. If it is right, add a line for it alone"
+    for code, _, name in read:
+        if name in own and by_code.get(code.strip(), own[name]) != own[name]:
+            refused[name] = f"the drug code says {by_code[code.strip()]}"
+
+    named = []
+    for code, description, name in read:
+        how = "read"
+        if not is_known(name):
+            if code.strip() in by_code:
+                name, how = by_code[code.strip()], "name_from_code"
+            elif name in own and name not in refused:
+                name, how = own[name], "name_from_list"
+            else:
+                how = "name_unconfirmed"
+        named.append((code, description, name, how))
+    return named, [(name, own[name], why) for name, why in sorted(refused.items())]
+
+
+def load_own_names(path):
+    """Read the user's list, a CSV with the columns name and ingredient."""
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        rows = csv.DictReader(f)
+        if not {"name", "ingredient"} <= set(rows.fieldnames or []):
+            raise ValueError(f"{path} needs the columns name and ingredient")
+        own = {}
+        for row in rows:
+            name = generic_name(row["name"] or "")
+            ingredient = " / ".join(sorted(part.strip() for part in (row["ingredient"] or "").lower().split("/")))
+            if not name or not ingredient:
+                raise ValueError(f"{path}, line {rows.line_num}: the name or the ingredient is blank")
+            if own.setdefault(name, ingredient) != ingredient:
+                raise ValueError(f"{path}, line {rows.line_num}: {name} is listed with two ingredients")
+    return own

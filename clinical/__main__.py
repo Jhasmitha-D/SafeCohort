@@ -3,6 +3,7 @@
 import argparse
 import sys
 import textwrap
+from pathlib import Path
 
 import duckdb
 
@@ -21,10 +22,13 @@ def main():
     parser.add_argument("--key", default="clinical.key",
                         help="secret key file, made on first use. Keep it private and keep it safe: "
                              "a different key gives different made-up IDs")
+    parser.add_argument("--drug-names", default="drug_names.csv",
+                        help="your own confirmed drug names: a CSV with the columns name and ingredient")
     args = parser.parse_args()
+    own_names = args.drug_names if Path(args.drug_names).exists() else None
 
     try:
-        summary = build(args.data, args.out, args.key)
+        summary = build(args.data, args.out, args.key, own_names)
     except (InputError, LeakError, ValueError, OSError, duckdb.Error) as error:
         sys.exit(f"Stopped, nothing was written: {error}")
 
@@ -53,6 +57,17 @@ def main():
     for source, rules in unused.items():
         print(textwrap.fill(f"0 rows for: {', '.join(rules)}", 100, initial_indent=f"  {source:<18}",
                             subsequent_indent=" " * 20))
+
+    unconfirmed = summary["unconfirmed_drugs"]
+    if unconfirmed:
+        print(f"\nDrug names to check ({len(unconfirmed)}). Until then, a count for the right ingredient misses them.")
+        print(f"Add each to {args.drug_names} as name,ingredient and run again.")
+        for code, description, name, rows in unconfirmed[:20]:
+            print(f"  {code:<12}{name:<30}{rows:>8,} rows  {description}")
+        if len(unconfirmed) > 20:
+            print("  The rest are in the unconfirmed_drugs table.")
+    for name, ingredient, why in summary["refused_drug_names"]:
+        print(f"  Not used from {args.drug_names}: {name} as {ingredient}, because {why}.")
 
     print("\nPatients singled out by someone who knows their")
     for dataset, details, patients, unique in summary["risk"]:
