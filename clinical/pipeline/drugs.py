@@ -52,7 +52,7 @@ ALIASES = {
 }
 
 # Salts and release forms don't change the ingredient. Where the salt is the drug, the name is kept whole.
-KEEP_WHOLE = {"sodium chloride", "ferrous sulfate", "calcium carbonate"}
+KEEP_WHOLE = {"sodium chloride", "potassium chloride", "ferrous sulfate", "calcium carbonate"}
 SALTS = (
     r"\b(hydrochloride|hydrocholoride|hydrobromide|sulfate|sodium|potassium|acetate|succinate|"
     r"bitartrate|maleate|propionate|bromide|monohydrate|modified|porcine|"

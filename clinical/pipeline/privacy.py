@@ -152,8 +152,8 @@ def _name_parts(names):
 
 
 def _joined(text):
-    """Plain words, with O'Brien as one word."""
-    return _plain(re.sub("['’]", "", text))
+    """Plain words, with O'Brien as one word and without the 's of O'Brien's."""
+    return _plain(re.sub(r"['’](s\b)?", "", text, flags=re.I))
 
 
 def _plain(text):

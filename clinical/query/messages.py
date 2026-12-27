@@ -98,11 +98,12 @@ def unknown_term(c: Criterion, terms: list[dict], minimum: int) -> dict:
 
 
 def invalid(errors: list[dict]) -> dict:
-    """Say what to fix, from pydantic's list of errors, without repeating the values that were sent."""
+    """Say what to fix, from pydantic's list of errors, repeating only labels and field names."""
     return {
         "error": "invalid_query",
         "message": "The query isn't in the right form, so nothing was counted.",
-        "problems": [{"where": _where(e["loc"]), "problem": _problem(e)} for e in errors[:5]],
+        "problems": [{"where": "the whole query" if e["type"] == "json_invalid" else _where(e["loc"]),
+                      "problem": _problem(e)} for e in errors[:5]],
         "what_to_try": [
             f"Each criterion can have these fields: {FIELDS}. Only type and code are required.",
             'A query that works: {"criteria": [{"type": "drug", "code": "metformin", "min_age": 18}]}',

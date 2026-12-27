@@ -127,7 +127,8 @@ def test_identifying_text_is_removed_and_the_rest_of_the_run_goes_on(run, secret
 
 
 @pytest.mark.parametrize("text", [
-    "O'Brien-Smith seen", "obrien smith seen", "OBrienSmith seen", "Smith called", "Dr. O’Brien"])
+    "O'Brien-Smith seen", "obrien smith seen", "OBrienSmith seen", "Smith called", "Dr. O’Brien",
+    "O'Brien's son", "O’Brien’s son", "Smith's son"])
 def test_a_name_is_found_however_it_is_written(run, text):
     con = run(observations=[note(text)], patients=[
         [ANN, "1980-03-15", "", "", "Ann", "O'Brien-Smith", "1 Elm Street", "F"]])
@@ -264,6 +265,7 @@ def test_a_missing_file_is_explained(tmp_path):
     ("Insulin Lispro 100 UNT/ML Injectable Solution [Humalog]", "insulin lispro"),
     ("Mirena 52 MG Intrauterine System", "levonorgestrel"),
     ("Glucophage 500 MG Oral Tablet", "metformin"),
+    ("Potassium chloride 20 MEQ Tablet", "potassium chloride"),
     ("Metformin HCl 500 MG", "metformin"),
     ("metformin hcl er 500 MG Oral Tablet", "metformin"),
     ("ferrous sulfate 325 MG Oral Tablet", "ferrous sulfate"),

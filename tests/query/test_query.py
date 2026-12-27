@@ -345,6 +345,12 @@ def test_too_many_queries_have_to_wait(store, monkeypatch):
     assert [ask(client, DIABETES).status_code for _ in range(4)] == [404, 404, 404, 429]
 
 
+def test_broken_json_is_named_as_such(store):
+    reply = store.client().post("/count", content=b'{"criteria": [', headers={"content-type": "application/json"})
+    problem, = reply.json()["problems"]
+    assert problem["where"] == "the whole query" and "valid JSON" in problem["problem"]
+
+
 def test_a_refusal_repeats_the_query_in_plain_english(store):
     for _ in range(12):
         store.patient()
