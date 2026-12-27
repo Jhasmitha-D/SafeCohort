@@ -1,4 +1,5 @@
 """A store from an older version, or a damaged one, gets a clear message and never a traceback."""
+
 import subprocess
 import sys
 
@@ -16,18 +17,24 @@ def store(request, tmp_path):
     if request.param == "damaged":
         path.write_bytes(b"not a database" * 1000)
         return path
-    with duckdb.connect(str(path)) as db:
+    with duckdb.connect(str(path)) as database:
         if request.param == "older":
-            db.execute("CREATE TABLE patients (patient_id VARCHAR, gender VARCHAR)")
+            database.execute("CREATE TABLE patients (patient_id VARCHAR, gender VARCHAR)")
         else:
-            db.execute(SCHEMA.read_text() + "; ALTER TABLE observations DROP COLUMN encounter_id")
+            database.execute(
+                SCHEMA.read_text() + "; ALTER TABLE observations DROP COLUMN encounter_id"
+            )
     return path
 
 
 @pytest.mark.parametrize("extra", [["--api-only"], [str(QUESTION)]])
 def test_the_commands_say_how_to_rebuild_it(store, extra):
-    done = subprocess.run([sys.executable, "-m", "clinical.query", str(store), *extra],
-                          capture_output=True, text=True, timeout=60)
+    done = subprocess.run(
+        [sys.executable, "-m", "clinical.query", str(store), *extra],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
     assert done.returncode == 1 and "Traceback" not in done.stderr
     assert f"python -m clinical PATH_TO_DATA --out {store}" in done.stderr
 

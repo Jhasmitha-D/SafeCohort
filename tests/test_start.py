@@ -8,8 +8,12 @@ ROOT = Path(start.__file__).parent
 
 
 def test_a_wrong_path_is_explained_before_anything_is_installed(tmp_path):
-    done = subprocess.run([sys.executable, str(ROOT / "start.py"), str(tmp_path / "missing.zip")],
-                          capture_output=True, text=True, timeout=30)
+    done = subprocess.run(
+        [sys.executable, str(ROOT / "start.py"), str(tmp_path / "missing.zip")],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
     assert done.returncode == 1 and "There is nothing at" in done.stderr
 
 
@@ -29,7 +33,7 @@ def test_it_installs_once_and_again_when_the_requirements_change(tmp_path, monke
     (tmp_path / "pyproject.toml").write_text("one")
     start.install()
     start.install()
-    assert len(ran) == 2  # the environment and the packages, once
+    assert len(ran) == 2
     (tmp_path / "pyproject.toml").write_text("two")
     start.install()
     assert len(ran) == 4
