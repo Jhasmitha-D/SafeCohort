@@ -1,16 +1,18 @@
 """POST a query to /count and get back a count or a refusal, never a record."""
+import json
 from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Lock
 from time import monotonic
+from typing import Annotated
 
 import duckdb
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 
-from .engine import PrivateCounter, Refused, UnknownTerm
+from .engine import QUESTION, PrivateCounter, Refused, UnknownTerm
 from .model import Query
 from .pages import add_pages, error_reply
 from .uploads import FORM, add_uploads
@@ -19,6 +21,29 @@ PAGE = Path(__file__).parent / "page.html"
 MAX_BODY = 10_000  # bytes, far more than ten criteria need
 MAX_PER_VISITOR = 60  # queries a minute
 MAX_PER_MINUTE = 600  # from all visitors together
+
+# Shown in the API documentation.
+ABOUT = "Counts patients by diagnosis, drug or lab value. It never returns a record, and refuses any count under 10."
+DIABETES = {"type": "diagnosis", "code": "44054006"}
+EXAMPLES = {
+    "research question": {
+        "summary": "Research question: adults with type 2 diabetes and HbA1c above 5.7% after starting metformin",
+        "value": json.loads(QUESTION.read_text())},
+    "diagnosis": {"summary": "By diagnosis: everyone with type 2 diabetes", "value": {"criteria": [DIABETES]}},
+    "lab value": {"summary": "By lab value: HbA1c above 5.7%",
+                  "value": {"criteria": [{"type": "lab", "code": "4548-4", "above": 5.7}]}},
+    "drug": {"summary": "By drug: anyone who took metformin",
+             "value": {"criteria": [{"type": "drug", "code": "metformin"}]}},
+    "under 10": {"summary": "Refused: diabetes at age 5 or younger",
+                 "value": {"criteria": [{**DIABETES, "max_age": 5}]}},
+    "patient list": {"summary": "Invalid: asks for patient IDs",
+                     "value": {"criteria": [{**DIABETES, "show": "patient_id"}]}},
+}
+REFUSALS = {
+    403: {"description": "Refused: the count is under 10, or could be combined with earlier ones to expose someone"},
+    404: {"description": "No name or code like that. Rare ones get the same reply"},
+    429: {"description": "Too many queries in a minute"},
+}
 
 
 class LimitBody:
@@ -75,11 +100,16 @@ class Counts:
 
 
 def create_app(store: str, history: str | None = None, notice: str = "",
-               upload_key: str | None = None, drug_names: str | None = None) -> FastAPI:
-    """Uploads are off unless `upload_key`, the path of the secret key, is given."""
+               upload_key: str | None = None, drug_names: str | None = None,
+               api_only: bool = False) -> FastAPI:
+    """Uploads are off unless `upload_key`, the path of the secret key, is given.
+
+    `api_only` turns the web page off, and opens interactive API documentation instead.
+    """
     counts = Counts(store, history)
     recent = deque()  # (time, visitor) of every query in the last minute
-    app = FastAPI(title="Private patient counts", docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="SafeCohort query API", description=ABOUT, redoc_url=None,
+                  docs_url="/docs" if api_only else None, openapi_url="/openapi.json" if api_only else None)
     app.add_middleware(LimitBody)
 
     def readable(*tables):
@@ -98,8 +128,9 @@ def create_app(store: str, history: str | None = None, notice: str = "",
         detail = [{"loc": e["loc"], "msg": e["msg"]} for e in error.errors()]
         return error_reply(request, 422, detail)
 
-    @app.post("/count")
-    def count(query: Query, request: Request) -> dict[str, int]:
+    @app.post("/count", responses=REFUSALS)
+    def count(query: Annotated[Query, Body(openapi_examples=EXAMPLES)], request: Request) -> dict[str, int]:
+        """Count the patients who meet every criterion."""
         now, visitor = monotonic(), request.client.host if request.client else None
         while recent and now - recent[0][0] > 60:
             recent.popleft()
@@ -134,6 +165,8 @@ def create_app(store: str, history: str | None = None, notice: str = "",
     @app.get("/", include_in_schema=False)
     @app.head("/", include_in_schema=False)  # uptime monitors often send HEAD
     def page():
+        if api_only:
+            return RedirectResponse("docs")
         form = FORM.read_text(encoding="utf-8") if upload_key else ""
         return HTMLResponse(PAGE.read_text(encoding="utf-8").replace("<!-- notice -->", notice)
                             .replace("<!-- upload -->", form))

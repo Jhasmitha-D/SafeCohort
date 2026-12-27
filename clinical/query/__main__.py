@@ -3,6 +3,7 @@ import argparse
 import sys
 from pathlib import Path
 
+import duckdb
 from pydantic import ValidationError
 
 from .engine import PrivateCounter, Refused, UnknownTerm
@@ -16,7 +17,10 @@ parser.add_argument("--port", type=int, default=8000)
 parser.add_argument("--uploads", action="store_true", help="let the page load a dataset. The server only listens on this computer")
 parser.add_argument("--key", default="clinical.key", help="secret key file, for uploads")
 parser.add_argument("--drug-names", default="drug_names.csv", help="your own confirmed drug names, for uploads")
+parser.add_argument("--api-only", action="store_true", help="turn the web page off and open the API documentation instead")
 args = parser.parse_args()
+if args.api_only and args.uploads:
+    parser.error("--uploads needs the page, so it can't be used with --api-only")
 
 if not Path(args.store).exists() and not args.uploads:
     sys.exit(f"No store at {args.store}. Run the pipeline first.")
@@ -31,6 +35,9 @@ else:
 
     from .api import create_app
 
-    app = create_app(args.store, args.history, upload_key=args.key if args.uploads else None,
-                     drug_names=args.drug_names)
+    try:
+        app = create_app(args.store, args.history, upload_key=args.key if args.uploads else None,
+                         drug_names=args.drug_names, api_only=args.api_only)
+    except duckdb.CatalogException:
+        sys.exit(f"{args.store} was made by an older version. Run the pipeline again: python -m clinical DATA")
     uvicorn.run(app, host="127.0.0.1", port=args.port)

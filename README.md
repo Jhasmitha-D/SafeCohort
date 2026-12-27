@@ -27,6 +27,7 @@ With the same key, the same patient always gets the same made-up ID.
 ```
 python -m clinical.demo PATH_TO_DATA                # the answer with 14 bad rows added, then attacks
 python -m clinical.query --uploads                  # page and count API on localhost:8000
+python -m clinical.query --api-only                 # only the API, with documentation to try it in
 python -m clinical.live                             # public demo, needs no dataset
 python scripts/verify_answer.py PATH_TO_DATA_FOLDER # second, independent answer
 python -m pytest                                    # all tests, including the bad inputs
