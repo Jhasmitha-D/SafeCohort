@@ -1,4 +1,5 @@
 """Load a dataset from the page. Only for a server on your own computer, never for a public one."""
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -27,8 +28,8 @@ def add_uploads(app: FastAPI, counts, key: str, drug_names: str | None) -> None:
         if number == 0:
             clear(folder)
         place = folder / str(abs(number))
-        place.mkdir()
-        with open(place / (Path(name.replace("\\", "/")).name or "file"), "wb") as out:
+        place.mkdir(exist_ok=True)
+        with open(place / _safe_name(name), "wb") as out:
             async for chunk in request.stream():
                 out.write(chunk)
         return {"ok": True}
@@ -42,13 +43,21 @@ def add_uploads(app: FastAPI, counts, key: str, drug_names: str | None) -> None:
             with counts.replacing() as store:  # queries wait, because Windows can't replace an open file
                 summary = build(files, store, key, drug_names if drug_names and Path(drug_names).exists() else None)
         except (InputError, LeakError, ValueError, OSError, duckdb.Error) as error:
-            raise HTTPException(400, f"Nothing was loaded: {error}")
+            # Name the file, not the folder it was held in.
+            why = re.sub(re.escape(str(folder)) + r"[\\/]\d+[\\/]", "", str(error))
+            raise HTTPException(400, f"Nothing was loaded: {why}")
         finally:
             clear(folder)  # raw data isn't kept a moment longer than needed
         return {name: summary[name] for name in
-                ("read", "skipped", "files", "unconfirmed_drugs", "refused_drug_names", "lost_from_answer")}
+                ("read", "skipped", "files", "unconfirmed_drugs", "refused_drug_names", "lost_from_answer",
+                 "unconfirmed_for_answer")}
+
+
+def _safe_name(name: str) -> str:
+    """The file's own name without any path, odd characters or excess length. The ending is kept."""
+    return re.sub(r"[^\w .()-]", "_", re.split(r"[\\/]", name)[-1])[-100:].strip(". ") or "file"
 
 
 def clear(folder: Path) -> None:
     for old in folder.iterdir():
-        shutil.rmtree(old)
+        shutil.rmtree(old, ignore_errors=True)  # Windows may still hold a file; the next call retries

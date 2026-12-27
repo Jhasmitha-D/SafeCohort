@@ -27,6 +27,7 @@ def build(data, store_path, key_path, drug_names=None):
     store_path.parent.mkdir(parents=True, exist_ok=True)
     draft = store_path.with_name(store_path.name + ".draft")
     draft.unlink(missing_ok=True)
+    _check_free(store_path)
     key = load_key(key_path)
     own_names = load_own_names(drug_names) if drug_names else {}
 
@@ -47,14 +48,28 @@ def build(data, store_path, key_path, drug_names=None):
         check_no_leaks(con, known)
         lost_from_answer = count_losses(con)
         summary = {**files, **summarise(con), "lost_from_answer": lost_from_answer,
-                   "refused_drug_names": refused}
+                   "unconfirmed_for_answer": count_unconfirmed(con), "refused_drug_names": refused}
         con.execute("USE memory")
         con.execute("DETACH out")
+        _check_free(store_path)  # a server may have started since
         draft.replace(store_path)
         return summary
     finally:
         con.close()
         draft.unlink(missing_ok=True)
+
+
+def _check_free(store_path):
+    """Windows won't replace a file another program has open. Say so before the long build, not after."""
+    if not store_path.exists():
+        return
+    moved = store_path.with_name(store_path.name + ".moved")
+    try:
+        store_path.replace(moved)
+        moved.replace(store_path)
+    except PermissionError:
+        raise PermissionError(f"{store_path} is in use. Stop the running query server (press Ctrl+C in its "
+                              "window), then run this again") from None
 
 
 def name_dataset(con):
@@ -86,6 +101,15 @@ def count_losses(con):
                  + (SELECT count(*) FROM staged_observations WHERE {lost} CODE = ?))""",
         [codes["diagnosis"], codes["drug"], codes["lab"]],
     ).fetchone()[0]
+
+
+def count_unconfirmed(con):
+    """Prescriptions that mention the research question's drug under a name nobody has confirmed."""
+    drug = next(c["code"] for c in json.loads(QUESTION.read_text())["criteria"] if c["type"] == "drug")
+    return con.execute(
+        """SELECT coalesce(sum(row_count), 0)::BIGINT FROM out.unconfirmed_drugs
+           WHERE contains(lower(description), ?) AND NOT list_contains(string_split(generic_name, ' / '), ?)""",
+        [drug, drug]).fetchone()[0]
 
 
 def summarise(con):

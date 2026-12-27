@@ -82,6 +82,9 @@ def main():
     if summary["lost_from_answer"]:
         print(f"  Warning: {summary['lost_from_answer']:,} rejected row(s) could have changed this answer. "
               "Their reasons are in the rejected_rows table.")
+    if summary["unconfirmed_for_answer"]:
+        print(f"  Warning: {summary['unconfirmed_for_answer']:,} prescription(s) may be for this drug, but their "
+              "drug name isn't confirmed. See the list above.")
     print(f"\nStore: {args.out}")
 
 

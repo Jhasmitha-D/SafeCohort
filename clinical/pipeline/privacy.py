@@ -99,12 +99,13 @@ class Identifying:
     def __init__(self, con):
         self.values, names, places = set(), set(), set()
         for column in IDENTIFYING:
-            found = {_plain(value) for (value,) in
-                     con.execute(f'SELECT DISTINCT "{column}" FROM raw_patients').fetchall() if value}
+            written = [value for (value,) in
+                       con.execute(f'SELECT DISTINCT "{column}" FROM raw_patients').fetchall() if value]
+            found = {_plain(value) for value in written}
             self.values |= found
             if column == "SSN":  # also when written without the dashes
                 self.values |= {value.replace(" ", "") for value in found}
-            names |= found if column in NAMES else set()
+            names |= found | _name_parts(written) if column in NAMES else set()
             places |= found if column in ("CITY", "COUNTY") else set()
         for table in ("conditions", "medications", "observations"):
             for column in ("ENCOUNTER", "PAYER") if table == "medications" else ("ENCOUNTER",):
@@ -138,7 +139,21 @@ class Identifying:
         plain = _plain(text)
         return bool(ID_PATTERN.search(text)) or any(
             word in self.words or word in self.values and re.search(r"[a-z]", word)
-            and re.search(r"\d", word) for word in [*plain.split(), plain])
+            and re.search(r"\d", word) for word in [*plain.split(), *_joined(text).split(), plain])
+
+
+def _name_parts(names):
+    """Other ways to write a name: O'Brien-Smith gives obrien, smith and obriensmith."""
+    parts = set()
+    for name in names:
+        words = _joined(name).split()
+        parts |= {"".join(words), *(word for word in words if len(word) >= 4)}
+    return parts
+
+
+def _joined(text):
+    """Plain words, with O'Brien as one word."""
+    return _plain(re.sub("['’]", "", text))
 
 
 def _plain(text):

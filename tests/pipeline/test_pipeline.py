@@ -126,6 +126,14 @@ def test_identifying_text_is_removed_and_the_rest_of_the_run_goes_on(run, secret
     assert con.execute("SELECT row_count FROM rule_counts WHERE rule = 'identifying_value'").fetchone() == (1,)
 
 
+@pytest.mark.parametrize("text", [
+    "O'Brien-Smith seen", "obrien smith seen", "OBrienSmith seen", "Smith called", "Dr. O’Brien"])
+def test_a_name_is_found_however_it_is_written(run, text):
+    con = run(observations=[note(text)], patients=[
+        [ANN, "1980-03-15", "", "", "Ann", "O'Brien-Smith", "1 Elm Street", "F"]])
+    assert con.execute("SELECT value_text FROM observations").fetchone() == ("[removed]",)
+
+
 def test_everyday_words_are_not_taken_for_names(run):
     con = run(observations=[note("Normal"), note("Never smoker", "2")], patients=[
         [ANN, "1980-03-15", "", "", "Ann123", "Normal", "1 Elm Street", "F"]])
@@ -256,6 +264,8 @@ def test_a_missing_file_is_explained(tmp_path):
     ("Insulin Lispro 100 UNT/ML Injectable Solution [Humalog]", "insulin lispro"),
     ("Mirena 52 MG Intrauterine System", "levonorgestrel"),
     ("Glucophage 500 MG Oral Tablet", "metformin"),
+    ("Metformin HCl 500 MG", "metformin"),
+    ("metformin hcl er 500 MG Oral Tablet", "metformin"),
     ("ferrous sulfate 325 MG Oral Tablet", "ferrous sulfate"),
 ])
 def test_generic_names(text, generic):
@@ -320,3 +330,21 @@ def test_the_users_own_list_is_checked(run, tmp_path, entry, name, refused):
     assert names_of(con) == ["metformin", "metformin", name]
     reasons = [why for _, _, why in run.summary["refused_drug_names"]]
     assert len(reasons) == bool(refused) and (not refused or refused in reasons[0])
+
+
+def test_a_store_in_use_is_explained_before_the_build_starts(run, tmp_path, monkeypatch):
+    run(observations=[hba1c()]).close()
+
+    def denied(*_):
+        raise PermissionError(5, "Access is denied")
+
+    monkeypatch.setattr("pathlib.Path.replace", denied)  # what Windows does while a server is running
+    monkeypatch.setattr("clinical.pipeline.run.load_raw", lambda *_: pytest.fail("the build started"))
+    with pytest.raises(PermissionError, match="Stop the running query server"):
+        build(tmp_path / "data-store", tmp_path / "store.duckdb", tmp_path / "key")
+    assert (tmp_path / "store.duckdb").exists()
+
+
+def test_an_unconfirmed_name_for_the_questions_drug_is_warned_about(run):
+    run(medications=pills(("77", "Metforminol compound 5 MG"), ("99", "Zedbrand 5 MG Oral Tablet")))
+    assert run.summary["unconfirmed_for_answer"] == 1

@@ -51,11 +51,12 @@ ALIASES = {
     "nitrofurantoin macrocrystals": "nitrofurantoin",
 }
 
-# Salts don't change the ingredient. Where the salt is the drug, the name is kept whole.
+# Salts and release forms don't change the ingredient. Where the salt is the drug, the name is kept whole.
 KEEP_WHOLE = {"sodium chloride", "ferrous sulfate", "calcium carbonate"}
 SALTS = (
     r"\b(hydrochloride|hydrocholoride|hydrobromide|sulfate|sodium|potassium|acetate|succinate|"
-    r"bitartrate|maleate|propionate|bromide|monohydrate|modified|porcine)\b"
+    r"bitartrate|maleate|propionate|bromide|monohydrate|modified|porcine|"
+    r"hcl|hbr|mesylate|besylate|tartrate|fumarate|phosphate|citrate|er|xr|sr|dr|xl)\b"
 )
 PREFIX = r"^(nda\d+\s+|abuse-deterrent\s+|\d+(\.\d+)?\s*(ml|hr|actuat)\s+)+"
 STRENGTH = r"\s+\d[\d.]*\s*(mg|ml|mcg|unt|meq|day)\b.*$"
