@@ -1,6 +1,8 @@
 import copy
+import itertools
 import json
 import random
+from collections import Counter
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -29,6 +31,8 @@ class Store:
         self.dataset = dataset
         self.path = str(folder / "store.duckdb")
         self.rows = {"patients": [], "conditions": [], "medications": [], "observations": []}
+        for _ in range(15):  # nobody in the tests is part of "everyone has it"
+            self.patient(drugs=[], labs=[], diabetes=False)
 
     def patient(self, drugs=((0, 40),), labs=((1, 5.0),), diabetes=True, age=40):
         pid = f"p{len(self.rows['patients'])}"
@@ -156,8 +160,6 @@ def test_overlap_guard(store, gap, allowed, wide_first):
         store.patient()
     for _ in range(gap):
         store.patient(drugs=[])
-    for _ in range(10):
-        store.patient(drugs=[], diabetes=False)
     client = store.client()
     wide, narrow = [DIABETES], [DIABETES, METFORMIN]
     first, second = (wide, narrow) if wide_first else (narrow, wide)
@@ -188,10 +190,31 @@ def test_three_queries_cannot_isolate_one_patient(store, order):
         store.patient(age=age)
     client = store.client()
     queries = [DIABETES, {**DIABETES, "max_age": 49}, {**DIABETES, "min_age": 51}]
-    assert [ask(client, queries[i]).status_code for i in order].count(200) < 3
+    assert [ask(client, queries[i]).status_code for i in order] == [200, 200, 403]
 
 
-def test_no_answered_set_of_queries_leaves_a_small_group(store):
+def test_an_empty_group_is_as_private_as_a_small_one(store):
+    """Up to 49 plus from 51 giving exactly everyone would tell that no patient is 50."""
+    for age in [40] * 30 + [60] * 30:
+        store.patient(age=age)
+    client = store.client()
+    queries = [DIABETES, {**DIABETES, "max_age": 49}, {**DIABETES, "min_age": 51}]
+    assert [ask(client, query).status_code for query in queries][-1] == 403
+
+
+def test_overlapping_queries_that_cannot_be_combined_are_answered(store):
+    """Three patients fit both queries, but no sum of the two counts shows that."""
+    for drugs, high in [([(0, 40)], False)] * 40 + [([], True)] * 40 + [([(0, 40)], True)] * 3 + [([], False)] * 40:
+        store.patient(drugs=drugs, labs=[(1, 6.0 if high else 5.0)], diabetes=False)
+    client = store.client()
+    high = {"type": "lab", "code": "4548-4", "above": 5.7}
+    assert ask(client, METFORMIN).json() == {"count": 43}
+    assert ask(client, high).json() == {"count": 43}
+    assert_refused(ask(client, METFORMIN, high))
+
+
+def test_no_sum_of_answered_counts_describes_a_small_group(store):
+    """Tries every way to add, subtract or skip each answer, without the guard's own arithmetic."""
     rng = random.Random(7)
     for _ in range(300):
         store.patient(age=rng.randint(20, 80), drugs=[(0, 40)] * rng.randint(0, 1),
@@ -209,11 +232,15 @@ def test_no_answered_set_of_queries_leaves_a_small_group(store):
             answered.append(counter._patients(query))
         except engine.Refused:
             pass
-    groups = {}
-    for row in store.rows["patients"]:
-        signature = tuple(row["patient_id"] in group for group in answered)
-        groups[signature] = groups.get(signature, 0) + 1
-    assert len(answered) > 3 and min(groups.values()) >= 10
+        if len(answered) == 7:
+            break
+    assert len(answered) == 7
+    everyone = {row["patient_id"] for row in store.rows["patients"]}
+    cells = Counter(tuple(p in group for group in [everyone, *answered]) for p in everyone)
+    for signs in itertools.product((-1, 0, 1), repeat=8):
+        left = [(sum(s for s, inside in zip(signs, cell) if inside), n) for cell, n in cells.items()]
+        if any(signs) and all(total in (0, 1) for total, _ in left):
+            assert sum(n for total, n in left if total) >= 10
 
 
 def test_an_earlier_query_cannot_block_the_research_question(store):
@@ -291,6 +318,13 @@ def test_drug_matches_any_whole_ingredient(store, name, counted):
     assert ask(store.client(), METFORMIN).json() == {"count": expected}
 
 
+def test_a_brand_name_finds_the_generic_drug(store):
+    for _ in range(12):
+        store.patient()
+        store.patient(drugs=[])
+    assert ask(store.client(), {"type": "drug", "code": "Glucophage"}).json() == {"count": 12}
+
+
 def test_sql_in_a_code_is_only_text(store):
     for _ in range(12):
         store.patient()
@@ -298,6 +332,6 @@ def test_sql_in_a_code_is_only_text(store):
 
 
 def test_too_many_queries_have_to_wait(store, monkeypatch):
-    monkeypatch.setattr("clinical.query.api.MAX_PER_MINUTE", 3)
+    monkeypatch.setattr("clinical.query.api.MAX_PER_VISITOR", 3)
     client = store.client()
     assert [ask(client, DIABETES).status_code for _ in range(4)] == [404, 404, 404, 429]

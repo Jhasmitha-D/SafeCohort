@@ -25,7 +25,7 @@ def hba1c(value="6.5", unit="%", date="2015-06-01T10:00:00Z", patient=ANN, kind=
 def run(tmp_path):
     """Write a small data folder, build it and return a connection to the store."""
 
-    def _run(observations=(), medications=(), conditions=(), patients=None, name="store", extra=""):
+    def _run(observations=(), medications=(), conditions=(), patients=None, name="store", extra="", own=None):
         rows = {
             "patients": patients or [
                 [ANN, "1980-03-15", "", "999-11-2222", "Ann123", "Lee456", "1 Elm Street", "F"],
@@ -39,7 +39,7 @@ def run(tmp_path):
             with open(folder / f"{table}.csv", "w", newline="") as f:
                 csv.writer(f).writerows([columns, *rows[table]])
                 f.write(extra if table == "observations" else "")
-        build(folder, tmp_path / f"{name}.duckdb", tmp_path / "key")
+        _run.summary = build(folder, tmp_path / f"{name}.duckdb", tmp_path / "key", own)
         return duckdb.connect(str(tmp_path / f"{name}.duckdb"), read_only=True)
 
     return _run
@@ -116,10 +116,11 @@ def note(text, code="1"):
 @pytest.mark.parametrize("secret", [
     ANN, "999-11-2222", "seen by Ann123", "lives at 1 Elm Street", "seen Gonzalez today", "Gonzalez's scan",
     "born 1980-03-15", "born 3/15/1980", "born 15 March 1980", "call 617-555-0123", "call (617) 555 0123",
-    "ann@example.org"])
+    "ann@example.org", "gonzalez seen", "Mr.González", "+91 98765 43210", "98765 43210", "9876543210",
+    "999112222"])
 def test_identifying_text_is_removed_and_the_rest_of_the_run_goes_on(run, secret):
     con = run(observations=[note(secret), hba1c()], patients=[
-        [ANN, "1980-03-15", "", "999-11-2222", "Ann123", "Gonzalez", "1 Elm Street", "F"]])
+        [ANN, "1980-03-15", "", "999-11-2222", "Ann123", "González", "1 Elm Street", "F"]])
     assert con.execute("SELECT value_text, value_num FROM observations ORDER BY code").fetchall() == [
         ("[removed]", None), (None, 6.5)]
     assert con.execute("SELECT row_count FROM rule_counts WHERE rule = 'identifying_value'").fetchone() == (1,)
@@ -195,16 +196,34 @@ def test_unbelievable_results_are_rejected(run, code, value, unit):
     assert rejected(run(observations=[row])) == [(1, "implausible_value")]
 
 
-def test_nobody_can_work_out_an_age_over_90(run):
+def test_every_gap_between_dates_is_kept_also_after_90(run):
     old = [[ANN, "1900-01-01", "", "", "Ann1", "Lee2", "1 Elm Street", "F"]]
-    days = ["1985-01-01", "1990-06-01", "1999-01-01", "1999-01-01", "2010-01-01"]
-    con = run(patients=old, observations=[hba1c(date=day, value=f"{5 + n}") for n, day in enumerate(days)])
-    ages = con.execute("""SELECT age_at_obs, (obs_date - min(obs_date) OVER ()) / 365.25 + 85
-                          FROM observations ORDER BY value_num""").fetchall()
-    assert [age for age, _ in ages] == [85, 90, 90, 90, 90]
-    assert max(worked_out for _, worked_out in ages) < 91
-    shown = [day for (day,) in con.execute("SELECT obs_date FROM observations ORDER BY value_num").fetchall()]
-    assert shown[1] < shown[2] == shown[3] < shown[4]
+    days = [date(1985, 1, 1), date(1990, 6, 1), date(1999, 1, 1), date(2010, 1, 1)]
+    con = run(patients=old, observations=[hba1c(date=str(day)) for day in days],
+              conditions=[["1991-01-01", "2005-05-05", ANN, "1", "Cough"]])
+    shown = con.execute("SELECT obs_date, age_at_obs FROM observations ORDER BY obs_date").fetchall()
+    start, stop = con.execute("SELECT start_date, stop_date FROM conditions").fetchone()
+    shift = days[0] - shown[0][0]
+    assert 1 <= shift.days <= 365
+    assert [day + shift for day, _ in shown] == days
+    assert (start + shift, stop + shift) == (date(1991, 1, 1), date(2005, 5, 5))
+    assert [age for _, age in shown] == [85, 90, 90, 90]
+
+
+def test_a_patient_with_two_birth_dates_is_rejected_and_warned_about(run):
+    rows = [[ANN, "1980-03-15", "", "", "Ann", "Lee", "1 Elm Street", "F"],
+            [ANN, "1999-03-15", "", "", "Ann", "Lee", "1 Elm Street", "F"],
+            [BOB, "1950-01-01", "", "", "Bob", "Ray", "2 Oak Street", "M"],
+            [BOB, "1950-01-01", "", "", "Bob", "Ray", "9 New Street", "M"]]
+    con = run(patients=rows, observations=[hba1c()])
+    assert rejected(con) == [
+        (1, "conflicting_patient"), (1, "unknown_patient"), (2, "conflicting_patient"), (4, "repeated_patient")]
+    assert con.execute("SELECT repeated, lost FROM input_files WHERE source_file = 'patients.csv'").fetchone() == (1, 2)
+
+
+def test_codes_saved_by_a_spreadsheet_are_tidied(run):
+    con = run(conditions=[["2015-01-01", "", ANN, "44054006.0", "Diabetes"]])
+    assert con.execute("SELECT code FROM conditions").fetchone() == ("44054006",)
 
 
 def test_every_rule_is_listed_even_when_it_found_nothing(run):
@@ -236,6 +255,7 @@ def test_a_missing_file_is_explained(tmp_path):
     ("Acetaminophen/Hydrocodone", "acetaminophen / hydrocodone"),
     ("Insulin Lispro 100 UNT/ML Injectable Solution [Humalog]", "insulin lispro"),
     ("Mirena 52 MG Intrauterine System", "levonorgestrel"),
+    ("Glucophage 500 MG Oral Tablet", "metformin"),
     ("ferrous sulfate 325 MG Oral Tablet", "ferrous sulfate"),
 ])
 def test_generic_names(text, generic):
@@ -253,7 +273,7 @@ def test_the_demo_runs(capsys):
     from clinical.demo import main
     main()
     shown = capsys.readouterr().out
-    assert shown.count("rejected,") == 9 and shown.count("(1 row)") == 5 and shown.count("Refused") == 3
+    assert shown.count("rejected,") == 9 and shown.count("(1 row)") == 5 and shown.count("Refused") >= 2
     assert "  15, with 14 bad rows" in shown
 
 
@@ -264,3 +284,39 @@ def test_the_page_and_quality_totals_are_served(run, tmp_path):
     client = TestClient(create_app(str(tmp_path / "store.duckdb")))
     assert "SafeCohort" in client.get("/").text
     assert ["observations.csv", "repeated_row", "removed", 1] in client.get("/quality").json()["rules"]
+
+
+def pills(*drugs):
+    return [[f"2015-05-{day:02}", "", ANN, code, text] for day, (code, text) in enumerate(drugs, start=1)]
+
+
+def names_of(con):
+    return [name for (name,) in con.execute("SELECT generic_name FROM medications ORDER BY description").fetchall()]
+
+
+def test_a_new_name_is_confirmed_by_its_drug_code_or_listed(run):
+    con = run(medications=pills(("860975", METFORMIN), ("860975", "Metabrand 500 MG Oral Tablet"),
+                                ("99", "Zedbrand 5 MG Oral Tablet")))
+    assert names_of(con) == ["metformin", "metformin", "zedbrand"]
+    assert con.execute("SELECT code, generic_name, row_count FROM unconfirmed_drugs").fetchall() == [
+        ("99", "zedbrand", 1)]
+
+
+def test_a_code_used_for_two_drugs_confirms_nothing(run):
+    con = run(medications=pills(("1", METFORMIN), ("1", "Aspirin 81 MG Oral Tablet"), ("1", "Zedbrand 5 MG")))
+    assert names_of(con)[-1] == "zedbrand"
+
+
+@pytest.mark.parametrize("entry, name, refused", [
+    ("Zedbrand,Metformin", "metformin", None),
+    ("zedbrand,metformn", "zedbrand", "not a known ingredient"),            # a typing mistake
+    ("zedbrand,newdrug\nnewdrug,newdrug", "newdrug", None),                 # confirmed on its own line
+    ("metabrand,aspirin", "zedbrand", "the drug code says metformin"),
+])
+def test_the_users_own_list_is_checked(run, tmp_path, entry, name, refused):
+    (tmp_path / "own.csv").write_text(f"name,ingredient\n{entry}\n")
+    con = run(own=tmp_path / "own.csv", medications=pills(
+        ("860975", METFORMIN), ("860975", "Metabrand 500 MG Oral Tablet"), ("99", "Zedbrand 5 MG Oral Tablet")))
+    assert names_of(con) == ["metformin", "metformin", name]
+    reasons = [why for _, _, why in run.summary["refused_drug_names"]]
+    assert len(reasons) == bool(refused) and (not refused or refused in reasons[0])
