@@ -9,6 +9,7 @@ import io
 from collections import Counter, deque
 from dataclasses import dataclass, field
 
+REPAIRS = ("stray_quote", "extra_blank_cells", "odd_character")
 MAX_LINE = 1_000_000  # characters
 MAX_JOINED = 50       # lines one quoted cell may span
 

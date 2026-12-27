@@ -1,16 +1,24 @@
 -- Clean, de-identified store. The pipeline writes it; the query API only reads it.
--- patient_id is a made-up ID. Dates are shifted per patient, so only gaps between
--- one patient's dates are meaningful. Ages are computed from the original calendar
+-- Every column ending in _id holds a stable made-up ID: the same original always gets the same one.
+-- Dates are shifted per patient, so only gaps between one patient's dates are meaningful. Ages are computed from the original calendar
 -- dates before shifting, because shifting can move an event across a birthday.
--- No birth date is stored. Ages of 90 and over are stored as 90.
+-- No birth date is stored. Ages of 90 and over are stored as 90, and from the 90th birthday on,
+-- dates keep their order but not the gaps between them, so nobody can work out a higher age.
 
 CREATE TABLE patients (
-    patient_id VARCHAR PRIMARY KEY,
-    gender     VARCHAR
+    patient_id    VARCHAR PRIMARY KEY,
+    name_id       VARCHAR,          -- full name, maiden name included
+    address_id    VARCHAR,          -- street, city, county, zip and coordinates
+    birthplace_id VARCHAR,
+    ssn_id        VARCHAR,
+    license_id    VARCHAR,
+    passport_id   VARCHAR,
+    gender        VARCHAR
 );
 
 CREATE TABLE conditions (
     patient_id   VARCHAR NOT NULL REFERENCES patients,
+    encounter_id VARCHAR,
     code         VARCHAR NOT NULL,  -- SNOMED
     description  VARCHAR,
     start_date   DATE NOT NULL,
@@ -20,6 +28,8 @@ CREATE TABLE conditions (
 
 CREATE TABLE medications (
     patient_id   VARCHAR NOT NULL REFERENCES patients,
+    encounter_id VARCHAR,
+    payer_id     VARCHAR,
     code         VARCHAR NOT NULL,  -- RxNorm
     description  VARCHAR,
     generic_name VARCHAR NOT NULL,  -- lower case, e.g. 'metformin'
@@ -29,14 +39,15 @@ CREATE TABLE medications (
 );
 
 CREATE TABLE observations (
-    patient_id  VARCHAR NOT NULL REFERENCES patients,
-    code        VARCHAR NOT NULL,   -- LOINC
-    description VARCHAR,
-    obs_date    DATE NOT NULL,
-    value_num   DOUBLE,             -- NULL when the result is text
-    value_text  VARCHAR,
-    unit        VARCHAR,            -- one unit per code
-    age_at_obs  INTEGER
+    patient_id   VARCHAR NOT NULL REFERENCES patients,
+    encounter_id VARCHAR,
+    code         VARCHAR NOT NULL,  -- LOINC
+    description  VARCHAR,
+    obs_date     DATE NOT NULL,
+    value_num    DOUBLE,            -- NULL when the result is text
+    value_text   VARCHAR,
+    unit         VARCHAR,           -- one unit per code
+    age_at_obs   INTEGER
 );
 
 -- Removed rows. Never holds raw values, names or original IDs.
@@ -47,7 +58,7 @@ CREATE TABLE rejected_rows (
     reason      VARCHAR NOT NULL
 );
 
--- Rows affected by every rule, including rules that keep the row.
+-- Rows affected by every rule, including rules that keep the row and rules that found nothing.
 CREATE TABLE rule_counts (
     source_file VARCHAR NOT NULL,
     rule        VARCHAR NOT NULL,
@@ -60,7 +71,7 @@ CREATE TABLE privacy_risk (
     dataset         VARCHAR NOT NULL,  -- 'raw files' or 'this store'
     known_details   VARCHAR NOT NULL,
     patients        BIGINT NOT NULL,
-    unique_patients BIGINT NOT NULL    -- patients nobody else matches
+    unique_patients BIGINT             -- patients nobody else matches. NULL means under 10
 );
 
 -- What happened to every row of every file. Repeats lose nothing, because one copy is kept.
@@ -71,3 +82,6 @@ CREATE TABLE input_files (
     repeated    BIGINT NOT NULL DEFAULT 0,
     lost        BIGINT NOT NULL DEFAULT 0
 );
+
+-- Changes when the patient data does, so an answered query is only held against the same data.
+CREATE TABLE dataset (dataset_id VARCHAR NOT NULL);

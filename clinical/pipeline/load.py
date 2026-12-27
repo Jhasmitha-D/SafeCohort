@@ -6,12 +6,18 @@ Each row keeps the file (`source`) and the row number in it (`rn`).
 import tempfile
 from pathlib import Path
 
-from .lines import check
+from .lines import REPAIRS, check
 from .privacy import IDENTIFYING
 from .sources import LABEL_COLUMNS, TABLES, WORDS, InputError, find_sources
 
 # What each raw table keeps. Identifying columns are loaded only to check that none gets out.
-KEPT = {**TABLES, "patients": [*TABLES["patients"], *(c for c in IDENTIFYING if c != "Id")]}
+# Columns read when a file has them, on top of the required ones.
+KEPT = {
+    "patients": [*TABLES["patients"], *(c for c in IDENTIFYING if c != "Id")],
+    "conditions": [*TABLES["conditions"], "ENCOUNTER"],
+    "medications": [*TABLES["medications"], "ENCOUNTER", "PAYER"],
+    "observations": [*TABLES["observations"], "ENCOUNTER"],
+}
 
 
 def load_raw(con, inputs):
@@ -19,6 +25,9 @@ def load_raw(con, inputs):
     for table, columns in KEPT.items():
         listed = ", ".join(f'"{column}" VARCHAR' for column in columns)
         con.execute(f"CREATE TEMP TABLE raw_{table} (source VARCHAR, rn BIGINT, {listed})")
+
+    # Every rule adds a line per file, even when it finds nothing. They are totalled at the end.
+    con.execute("CREATE TEMP TABLE rule_log (source_file VARCHAR, rule VARCHAR, action VARCHAR, row_count BIGINT)")
 
     read, supplied = [], set()
     with tempfile.TemporaryDirectory() as temp:
@@ -55,8 +64,9 @@ def _read(con, source, copy):
 
     _reject(con, source, "unreadable_row", "the line does not have the expected columns",
             "SELECT unnest(?::BIGINT[])", [checked.bad])
-    for rule, rows in checked.repaired.items():
-        con.execute("INSERT INTO rule_counts VALUES (?, ?, 'changed', ?)", [_name(source), rule, rows])
+    for rule in REPAIRS:
+        con.execute("INSERT INTO rule_log VALUES (?, ?, 'changed', ?)",
+                    [_name(source), rule, checked.repaired[rule]])
     con.execute("INSERT INTO input_files (source_file, rows_read, repaired) VALUES (?, ?, ?)",
                 [source.label, checked.good + len(checked.bad), checked.repaired.total()])
 
@@ -70,8 +80,7 @@ def _reject(con, source, rule, reason, rows, values=()):
         f"INSERT INTO rejected_rows SELECT ?, rn, ?, ? FROM ({rows}) t(rn)",
         [source.label, rule, reason, *values],
     ).fetchone()[0]
-    if count:
-        con.execute("INSERT INTO rule_counts VALUES (?, ?, 'removed', ?)", [_name(source), rule, count])
+    con.execute("INSERT INTO rule_log VALUES (?, ?, 'removed', ?)", [_name(source), rule, count])
 
 
 def _copy(con, source, table=None, where="true"):

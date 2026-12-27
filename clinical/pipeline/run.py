@@ -5,13 +5,14 @@ from pathlib import Path
 
 import duckdb
 
+from ..query.engine import QUESTION
 from .clean import clean_all
 from .load import load_raw
-from .privacy import check_no_leaks, load_key
+from .privacy import Identifying, add_macros, check_no_leaks, load_key, remove_identifying
 from .risk import score_risk
+from .sources import TABLES
 
 SCHEMA = Path(__file__).parent.parent / "schema.sql"
-QUESTION = SCHEMA.parent / "query" / "research_question.json"
 
 
 def build(data, store_path, key_path):
@@ -30,9 +31,13 @@ def build(data, store_path, key_path):
         con.execute(SCHEMA.read_text())
         con.execute("SET search_path = 'out,memory,temp'")
         files = load_raw(con, [data] if isinstance(data, (str, Path)) else data)
-        clean_all(con, key)
+        add_macros(con, key)
+        name_dataset(con)
+        known = Identifying(con)
+        remove_identifying(con, known)
+        clean_all(con)
         score_risk(con)
-        check_no_leaks(con)
+        check_no_leaks(con, known)
         lost_from_answer = count_losses(con)
         summary = {**files, **summarise(con), "lost_from_answer": lost_from_answer}
         con.execute("USE memory")
@@ -42,6 +47,14 @@ def build(data, store_path, key_path):
     finally:
         con.close()
         draft.unlink(missing_ok=True)
+
+
+def name_dataset(con):
+    """Store a keyed fingerprint of the patient data. Row order and file layout don't change it."""
+    totals = [str(con.execute(
+        f"SELECT coalesce(sum(hash(t)), 0) FROM (SELECT * EXCLUDE (source, rn) FROM raw_{table}) t"
+    ).fetchone()[0]) for table in TABLES]
+    con.execute("INSERT INTO dataset SELECT made_up_dataset_id(?)", ["-".join(totals)])
 
 
 def count_losses(con):
