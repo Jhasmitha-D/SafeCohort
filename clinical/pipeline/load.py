@@ -1,7 +1,4 @@
-"""Load every source as plain text into four raw tables, so no value is guessed or lost.
-
-Each row keeps the file (`source`) and the row number in it (`rn`).
-"""
+"""Load every source as plain text into four raw tables, so no value is guessed or lost."""
 
 import tempfile
 from pathlib import Path
@@ -10,34 +7,27 @@ from .lines import REPAIRS, check
 from .privacy import IDENTIFYING
 from .sources import LABEL_COLUMNS, TABLES, WORDS, InputError, find_sources
 
-# What each raw table keeps. Identifying columns are loaded only to check that none gets out.
-# Columns read when a file has them, on top of the required ones.
 KEPT = {
-    "patients": [*TABLES["patients"], *(c for c in IDENTIFYING if c != "Id")],
+    "patients": [*TABLES["patients"], *(column for column in IDENTIFYING if column != "Id")],
     "conditions": [*TABLES["conditions"], "ENCOUNTER"],
     "medications": [*TABLES["medications"], "ENCOUNTER", "PAYER"],
     "observations": [*TABLES["observations"], "ENCOUNTER"],
 }
 
 
-def load_raw(con, inputs):
+def load_raw(connection, inputs):
     """Fill raw_<table>, log unreadable rows, and say how each file was read."""
-    for table, columns in KEPT.items():
-        listed = ", ".join(f'"{column}" VARCHAR' for column in columns)
-        con.execute(f"CREATE TEMP TABLE raw_{table} (source VARCHAR, rn BIGINT, {listed})")
-
-    # Every rule adds a line per file, even when it finds nothing. They are totalled at the end.
-    con.execute("CREATE TEMP TABLE rule_log (source_file VARCHAR, rule VARCHAR, action VARCHAR, row_count BIGINT)")
-
+    _make_tables(connection)
     read, supplied = [], set()
-    with tempfile.TemporaryDirectory() as temp:
-        sources, skipped = find_sources(inputs, temp)
+    with tempfile.TemporaryDirectory() as temporary_folder:
+        sources, skipped = find_sources(inputs, temporary_folder)
         for source in sources:
-            _read(con, source, Path(temp) / "checked.csv")
-            rows = _copy(con, source) if source.table else _sort_rows(con, source)
+            _read(connection, source, Path(temporary_folder) / "checked.csv")
+            rows = _copy(connection, source) if source.table else _sort_rows(connection, source)
             supplied.update(rows)
             read.append((source.label, rows))
-            con.execute("DROP TABLE part")
+            connection.execute("DROP TABLE part")
+
     missing = [table for table in TABLES if table not in supplied]
     if missing:
         hint = "".join(f"\n  {label} was not used: {reason}" for label, reason in skipped)
@@ -45,100 +35,176 @@ def load_raw(con, inputs):
     return {"read": read, "skipped": skipped}
 
 
-def _read(con, source, copy):
+def _make_tables(connection):
+    for table, columns in KEPT.items():
+        listed = ", ".join(f'"{column}" VARCHAR' for column in columns)
+        connection.execute(
+            f"CREATE TEMP TABLE raw_{table} (source VARCHAR, row_in_file BIGINT, {listed})"
+        )
+    connection.execute(
+        """
+        CREATE TEMP TABLE rule_log (
+            source_file VARCHAR, rule VARCHAR, action VARCHAR, row_count BIGINT
+        )
+        """
+    )
+
+
+def _read(connection, source, copy):
     """Load one file into the temp table `part`, and record what was repaired or rejected."""
     checked = check(source.path, copy, source.delimiter, len(source.header))
-    wanted = {c for columns in KEPT.values() for c in columns} | LABEL_COLUMNS | {"DISPENSES"}
+    wanted = LABEL_COLUMNS | {"DISPENSES"}
+    for columns in KEPT.values():
+        wanted |= set(columns)
     listed = ", ".join(f'"{column}"' for column in source.header if column in wanted)
-    names = {"rn": "BIGINT", **{column: "VARCHAR" for column in source.header}}
-    con.execute(
-        f"""CREATE TEMP TABLE part AS SELECT rn, {listed}
-            FROM read_csv(?, auto_detect = false, header = false, delim = ?, quote = '"',
-                          escape = '"', new_line = '\\n', nullstr = '', columns = ?)""",
-        [str(copy), source.delimiter, names],
+    types = {"row_in_file": "BIGINT", **{column: "VARCHAR" for column in source.header}}
+    connection.execute(
+        f"""
+        CREATE TEMP TABLE part AS
+        SELECT row_in_file, {listed}
+        FROM read_csv(
+            ?,
+            auto_detect = false,
+            header = false,
+            delim = ?,
+            quote = '"',
+            escape = '"',
+            new_line = '\\n',
+            nullstr = '',
+            columns = ?
+        )
+        """,
+        [str(copy), source.delimiter, types],
     )
-    copy.unlink()  # it holds raw data
-    loaded = con.execute("SELECT count(*) FROM part").fetchone()[0]
+    copy.unlink()
+    loaded = connection.execute("SELECT count(*) FROM part").fetchone()[0]
     if loaded != checked.good:
         raise InputError(f"{source.label} has {checked.good} usable rows but {loaded} were loaded")
+    _log_checks(connection, source, checked)
 
-    _reject(con, source, "unreadable_row", "the line does not have the expected columns",
-            "SELECT unnest(?::BIGINT[])", [checked.bad])
+
+def _log_checks(connection, source, checked):
+    _reject(
+        connection,
+        source,
+        "unreadable_row",
+        "the line does not have the expected columns",
+        "SELECT unnest(?::BIGINT[])",
+        [checked.bad],
+    )
     for rule in REPAIRS:
-        con.execute("INSERT INTO rule_log VALUES (?, ?, 'changed', ?)",
-                    [_name(source), rule, checked.repaired[rule]])
-    con.execute("INSERT INTO input_files (source_file, rows_read, repaired) VALUES (?, ?, ?)",
-                [source.label, checked.good + len(checked.bad), checked.repaired.total()])
+        connection.execute(
+            "INSERT INTO rule_log VALUES (?, ?, 'changed', ?)",
+            [_name(source), rule, checked.repaired[rule]],
+        )
+    connection.execute(
+        "INSERT INTO input_files (source_file, rows_read, repaired) VALUES (?, ?, ?)",
+        [source.label, checked.good + len(checked.bad), checked.repaired.total()],
+    )
 
 
 def _name(source):
     return f"{source.table}.csv" if source.table else source.label
 
 
-def _reject(con, source, rule, reason, rows, values=()):
-    count = con.execute(
-        f"INSERT INTO rejected_rows SELECT ?, rn, ?, ? FROM ({rows}) t(rn)",
+def _reject(connection, source, rule, reason, rows, values=()):
+    count = connection.execute(
+        f"""
+        INSERT INTO rejected_rows
+        SELECT ?, row_in_file, ?, ?
+        FROM ({rows}) AS broken(row_in_file)
+        """,
         [source.label, rule, reason, *values],
     ).fetchone()[0]
-    con.execute("INSERT INTO rule_log VALUES (?, ?, 'removed', ?)", [_name(source), rule, count])
+    connection.execute(
+        "INSERT INTO rule_log VALUES (?, ?, 'removed', ?)", [_name(source), rule, count]
+    )
 
 
-def _copy(con, source, table=None, where="true"):
+def _copy(connection, source, table=None, where="TRUE"):
     table = table or source.table
-    columns = ", ".join(f'"{c}"' for c in KEPT[table] if c in source.header)
-    rows = con.execute(
-        f"INSERT INTO raw_{table} BY NAME SELECT ? AS source, rn, {columns} FROM part WHERE {where}",
+    columns = ", ".join(f'"{column}"' for column in KEPT[table] if column in source.header)
+    rows = connection.execute(
+        f"""
+        INSERT INTO raw_{table} BY NAME
+        SELECT ? AS source, row_in_file, {columns}
+        FROM part
+        WHERE {where}
+        """,
         [source.label],
     ).fetchone()[0]
     return {table: rows}
 
 
-def _sort_rows(con, source):
-    """Send each row of a combined file to its table, by its label or by which cells are filled."""
-    def filled(column):
-        return f"coalesce(trim(\"{column}\"), '') <> ''" if column in source.header else "false"
-
-    label = next((c for c in source.header if c in LABEL_COLUMNS), None)
-    if label:
-        words = " ".join(f"WHEN lower(trim(\"{label}\")) LIKE '{word}%' THEN '{table}'"
-                         for word, table in WORDS.items())
-        kind = f"CASE {words} END"
-    else:
-        lab = f"{filled('VALUE')} OR {filled('DATE')}" if "VALUE" in source.header else "false"
-        kind = f"""CASE WHEN {lab} THEN 'observations'
-                        WHEN {filled('DISPENSES')} THEN 'medications'
-                        WHEN {filled('START')} OR {filled('CODE')} THEN 'conditions'
-                        WHEN {filled('BIRTHDATE')} THEN 'patients' END"""
-    con.execute(f"ALTER TABLE part ADD COLUMN kind VARCHAR; UPDATE part SET kind = {kind}")
-    _reject(con, source, "unknown_record", "the row can't be matched to a kind of record",
-            "SELECT rn FROM part WHERE kind IS NULL")
+def _sort_rows(connection, source):
+    connection.execute("ALTER TABLE part ADD COLUMN kind VARCHAR")
+    connection.execute(f"UPDATE part SET kind = CASE {_kind_tests(source.header)} END")
+    _reject(
+        connection,
+        source,
+        "unknown_record",
+        "the row can't be matched to a kind of record",
+        "SELECT row_in_file FROM part WHERE kind IS NULL",
+    )
+    kinds = connection.execute(
+        "SELECT DISTINCT kind FROM part WHERE kind IS NOT NULL ORDER BY kind"
+    ).fetchall()
 
     counts = {}
-    for (table,) in con.execute("SELECT DISTINCT kind FROM part WHERE kind IS NOT NULL ORDER BY 1").fetchall():
-        absent = [c for c in TABLES[table] if c not in source.header and c != "Id"]
+    for (table,) in kinds:
+        absent = [name for name in TABLES[table] if name not in source.header and name != "Id"]
         if absent:
             raise InputError(f"{source.label} holds {table} but has no column {', '.join(absent)}")
         if table != "patients":
-            counts |= _copy(con, source, table, f"kind = '{table}'")
+            counts |= _copy(connection, source, table, f"kind = '{table}'")
     if "BIRTHDATE" in source.header:
-        counts |= _patients_in(con, source)
+        counts |= _patients_in(connection, source)
     return counts
 
 
-def _patients_in(con, source):
+def _kind_tests(header):
+    """SQL that names a row's table, by its label or by which of its cells are filled."""
+    label = next((column for column in header if column in LABEL_COLUMNS), None)
+    if label:
+        return " ".join(
+            f"WHEN lower(trim(\"{label}\")) LIKE '{word}%' THEN '{table}'"
+            for word, table in WORDS.items()
+        )
+
+    tests = [("DISPENSES", "medications"), ("START", "conditions"), ("CODE", "conditions")]
+    if "VALUE" in header:
+        tests = [("VALUE", "observations"), ("DATE", "observations"), *tests]
+    tests.append(("BIRTHDATE", "patients"))
+    return " ".join(
+        f"WHEN coalesce(trim(\"{column}\"), '') <> '' THEN '{table}'"
+        for column, table in tests
+        if column in header
+    )
+
+
+def _patients_in(connection, source):
     """One row per patient, even when every record repeats the patient's details."""
-    ids = [f'"{c}"' for c in ("Id", "PATIENT") if c in source.header]
-    if not ids:
+    id_columns = [f'"{column}"' for column in ("Id", "PATIENT") if column in source.header]
+    if not id_columns:
         raise InputError(f"{source.label} has no patient ID column")
-    others = [c for c in KEPT["patients"] if c != "Id" and c in source.header]
-    listed = ", ".join(f'"{c}"' for c in others)
-    # A record's own Id comes second: in a combined file only patient rows use Id for the patient.
-    who = f"CASE WHEN kind = 'patients' THEN coalesce({', '.join(ids)}) ELSE {ids[-1]} END"
-    rows = con.execute(
-        f"""INSERT INTO raw_patients BY NAME
-            SELECT ? AS source, min(rn) AS rn, {who} AS "Id", {listed} FROM part
-            WHERE kind = 'patients' OR (kind IS NOT NULL AND coalesce(trim(BIRTHDATE), '') <> '')
-            GROUP BY ALL""",
+    details = [column for column in KEPT["patients"] if column != "Id" and column in source.header]
+    listed = ", ".join(f'"{column}"' for column in details)
+    rows = connection.execute(
+        f"""
+        INSERT INTO raw_patients BY NAME
+        SELECT
+            ? AS source,
+            min(row_in_file) AS row_in_file,
+            CASE
+                WHEN kind = 'patients' THEN coalesce({", ".join(id_columns)})
+                ELSE {id_columns[-1]}
+            END AS "Id",
+            {listed}
+        FROM part
+        WHERE kind = 'patients'
+           OR (kind IS NOT NULL AND coalesce(trim(BIRTHDATE), '') <> '')
+        GROUP BY ALL
+        """,
         [source.label],
     ).fetchone()[0]
     return {"patients": rows} if rows else {}

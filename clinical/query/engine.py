@@ -1,4 +1,5 @@
 """Turns a query into SQL, then decides whether its count is safe to release."""
+
 import json
 from collections import Counter
 from pathlib import Path
@@ -14,20 +15,19 @@ PRIME = 2**61 - 1
 QUESTION = Path(__file__).parent / "research_question.json"
 SCHEMA = Path(__file__).parent.parent / "schema.sql"
 
-# type: (table, code test, date column, age column)
 TABLES = {
     "diagnosis": ("conditions", "code = ?", "start_date", "age_at_start"),
     "drug": (
-        # A combination such as 'glipizide / metformin' counts for each ingredient.
-        "medications", "list_contains(string_split(generic_name, ' / '), ?)",
-        "start_date", "age_at_start"),
+        "medications",
+        "list_contains(string_split(generic_name, ' / '), ?)",
+        "start_date",
+        "age_at_start",
+    ),
     "lab": ("observations", "code = ?", "obs_date", "age_at_obs"),
 }
 
 
 class NoCount(Exception):
-    """Carries the full reply from messages.py."""
-
     def __init__(self, reply: dict):
         super().__init__(reply["message"])
         self.reply = reply
@@ -41,29 +41,48 @@ class UnknownTerm(NoCount):
     """The same whether a code doesn't exist or too few patients have it."""
 
 
-def find_terms(db) -> list[dict]:
-    """Names people can search for. A name is only listed when MIN_COUNT patients or more have it."""
-    return [dict(zip(("type", "code", "name", "unit"), row)) for row in db.execute(
-        f"""WITH uses AS (
-                SELECT 'diagnosis' AS type, code, description AS name, NULL AS unit, patient_id FROM conditions
-                UNION ALL SELECT 'lab', code, description, unit, patient_id FROM observations
-                UNION ALL SELECT 'drug', i, i, NULL, patient_id
-                    FROM medications, unnest(string_split(generic_name, ' / ')) t(i)
-            ), listed AS (
-                SELECT type, code FROM uses GROUP BY ALL HAVING count(DISTINCT patient_id) >= {MIN_COUNT}
-            ), names AS (
-                SELECT type, code, name, max(unit) AS unit, count(DISTINCT patient_id) AS n FROM uses
-                WHERE name IS NOT NULL GROUP BY type, code, name HAVING n >= {MIN_COUNT}
-            )
-            SELECT type, code, coalesce(arg_max(name, (n, name)), code), any_value(unit)
-            FROM listed LEFT JOIN names USING (type, code) GROUP BY type, code ORDER BY ALL""").fetchall()]
+def find_terms(database) -> list[dict]:
+    """Names people can search for. Each is listed only when MIN_COUNT patients or more have it."""
+    rows = database.execute(
+        f"""
+        WITH uses AS (
+            SELECT 'diagnosis' AS type, code, description AS name, NULL AS unit, patient_id
+            FROM conditions
+            UNION ALL
+            SELECT 'lab', code, description, unit, patient_id
+            FROM observations
+            UNION ALL
+            SELECT 'drug', ingredient, ingredient, NULL, patient_id
+            FROM medications,
+                 unnest(string_split(generic_name, ' / ')) AS ingredients(ingredient)
+        ),
+        listed AS (
+            SELECT type, code
+            FROM uses
+            GROUP BY type, code
+            HAVING count(DISTINCT patient_id) >= {MIN_COUNT}
+        ),
+        names AS (
+            SELECT type, code, name, max(unit) AS unit, count(DISTINCT patient_id) AS patients
+            FROM uses
+            WHERE name IS NOT NULL
+            GROUP BY type, code, name
+            HAVING patients >= {MIN_COUNT}
+        )
+        SELECT type, code, coalesce(arg_max(name, (patients, name)), code), any_value(unit)
+        FROM listed LEFT JOIN names USING (type, code)
+        GROUP BY type, code
+        ORDER BY ALL
+        """
+    ).fetchall()
+    return [dict(zip(("type", "code", "name", "unit"), row)) for row in rows]
 
 
 class UnusableStore(Exception):
-    """The store can't be read, so it has to be built again."""
-
     def __init__(self, store, why):
-        super().__init__(f"{store} {why}. Build it again with: python -m clinical PATH_TO_DATA --out {store}")
+        super().__init__(
+            f"{store} {why}. Build it again with: python -m clinical PATH_TO_DATA --out {store}"
+        )
 
 
 def open_store(store: str | Path):
@@ -73,61 +92,69 @@ def open_store(store: str | Path):
         fresh.execute(SCHEMA.read_text())
         needed = set(fresh.execute(columns).fetchall())
     try:
-        db = duckdb.connect(str(store), read_only=True)
+        database = duckdb.connect(str(store), read_only=True)
     except duckdb.Error:
         raise UnusableStore(store, "is damaged, or another program is using it") from None
-    if not needed <= set(db.execute(columns).fetchall()):
-        db.close()
+    if not needed <= set(database.execute(columns).fetchall()):
+        database.close()
         raise UnusableStore(store, "was made by an older version")
-    return db
+    return database
 
 
-def criterion_sql(c: Criterion, after_step: str | None) -> tuple[str, list]:
+def criterion_sql(criterion: Criterion, earlier_step: str | None) -> tuple[str, list]:
     """One row per matching patient, with the day of their first matching event."""
-    table, has_code, day, age = TABLES[c.type]
-    where, params = ["TRUE"], [c.code]
-    if c.first:  # chosen before the age and value filters, so they test that event
-        where.append(f"e.{day} = e.earliest")
-    if after_step:
-        where.append(f"e.{day} > a.first_day")
-    for column, op, limit in [
-        (age, ">=", c.min_age), (age, "<=", c.max_age),
-        ("value_num", ">", c.above), ("value_num", ">=", c.at_least),
-        ("value_num", "<", c.below), ("value_num", "<=", c.at_most),
+    table, has_code, day, age = TABLES[criterion.type]
+    tests, values = ["TRUE"], [criterion.code]
+    if criterion.first:
+        tests.append(f"events.{day} = events.earliest")
+    if earlier_step:
+        tests.append(f"events.{day} > {earlier_step}.first_day")
+    for column, comparison, limit in [
+        (age, ">=", criterion.min_age),
+        (age, "<=", criterion.max_age),
+        ("value_num", ">", criterion.above),
+        ("value_num", ">=", criterion.at_least),
+        ("value_num", "<", criterion.below),
+        ("value_num", "<=", criterion.at_most),
     ]:
         if limit is not None:
-            where.append(f"e.{column} {op} ?")
-            params.append(limit)
-    join = f"JOIN {after_step} a USING (patient_id)" if after_step else ""
-    return f"""
-        SELECT patient_id, min(e.{day}) AS first_day
-        FROM (SELECT *, min({day}) OVER (PARTITION BY patient_id) AS earliest
-              FROM {table} WHERE {has_code}) e {join}
-        WHERE {" AND ".join(where)}
-        GROUP BY patient_id""", params
+            tests.append(f"events.{column} {comparison} ?")
+            values.append(limit)
+    join = f"JOIN {earlier_step} USING (patient_id)" if earlier_step else ""
+    sql = f"""
+        SELECT patient_id, min(events.{day}) AS first_day
+        FROM (
+            SELECT *, min({day}) OVER (PARTITION BY patient_id) AS earliest
+            FROM {table}
+            WHERE {has_code}
+        ) AS events
+        {join}
+        WHERE {" AND ".join(tests)}
+        GROUP BY patient_id
+    """
+    return sql, values
 
 
 def query_sql(query: Query) -> tuple[str, list]:
     """One step per criterion, then keep the patients found in every step."""
-    steps, params, step_of = [], [], {}
-    for i, c in enumerate(query.criteria):
-        sql, values = criterion_sql(c, step_of.get(c.after))
-        steps.append(f"s{i} AS ({sql})")
-        params += values
-        if c.name:
-            step_of[c.name] = f"s{i}"
-    joins = "".join(f" JOIN s{i} USING (patient_id)" for i in range(1, len(steps)))
-    return f"WITH {', '.join(steps)} SELECT patient_id FROM s0{joins}", params
+    steps, values, step_of = [], [], {}
+    for number, criterion in enumerate(query.criteria, 1):
+        sql, step_values = criterion_sql(criterion, step_of.get(criterion.after))
+        steps.append(f"step_{number} AS ({sql})")
+        values += step_values
+        if criterion.name:
+            step_of[criterion.name] = f"step_{number}"
+    joins = " ".join(
+        f"JOIN step_{number} USING (patient_id)" for number in range(2, len(steps) + 1)
+    )
+    return f"WITH {', '.join(steps)} SELECT patient_id FROM step_1 {joins}", values
 
 
 def independent(cells: list[int], size: int) -> bool:
-    """Do these cells, read as rows of `size` zeros and ones, tell every query apart?
-
-    Gaussian elimination. Working modulo a prime can only lead to an extra refusal, never a leak.
-    """
-    pivots = {}  # column -> reduced row that starts there
+    """Do these cells, read as rows of `size` zeros and ones, tell every query apart?"""
+    pivots = {}
     for cell in cells:
-        row = [cell >> i & 1 for i in range(size)]
+        row = [cell >> position & 1 for position in range(size)]
         for column in range(size):
             if not row[column]:
                 continue
@@ -143,73 +170,88 @@ def independent(cells: list[int], size: int) -> bool:
 
 
 class PrivateCounter:
-    """The only way to get a count. Patient sets never leave this class.
-
-    Answered queries divide all patients into cells: people in one cell got the same yes or no from
-    every query. Adding and subtracting counts gives away a small group when everyone in a large cell
-    cancels out and only small cells, or nobody, are left. That can't happen as long as the large
-    cells alone tell all the queries apart, so a query that would break this is refused.
-    """
+    """The only way to get a count. PRIVACY.md explains the guard against combined queries."""
 
     def __init__(self, store: str | Path, history: str | Path | None = None):
-        self._db = open_store(store)
-        # Holds answered queries only, never patients or counts.
+        self._database = open_store(store)
         self._history = Path(history or f"{store}.answered.jsonl")
         self._lock = Lock()
-        self.terms = find_terms(self._db)
+        self.terms = find_terms(self._database)
         self._known = {(term["type"], term["code"]) for term in self.terms}
-        self._answered = {}  # meaning of the query -> patients it counted
-        # One bit per answered query, set for the patients it counted. Bit 0 is everyone, because the
-        # total number of patients is public.
-        self._bits = {row[0]: 1 for row in self._db.execute("SELECT patient_id FROM patients").fetchall()}
-        self._dataset = (self._db.execute("SELECT dataset_id FROM dataset").fetchone() or [None])[0]
-        # The research question counts as answered from the start, so no other query can block it.
-        question = Query.model_validate_json(QUESTION.read_text())
-        self._question = question.meaning()
-        if self._is_safe(self._patients(question)):
-            self._remember(question.meaning(), self._patients(question))
-        if self._history.exists():
-            for line in self._history.read_text().splitlines():
-                entry = json.loads(line)
-                if entry.get("dataset") == self._dataset:  # answers about other data don't matter
-                    old = Query.model_validate(entry["query"])
-                    self._remember(old.meaning(), self._patients(old))
+        self._dataset = self._first_value("SELECT dataset_id FROM dataset")
+
+        patients = self._database.execute("SELECT patient_id FROM patients").fetchall()
+        self._answered = {}
+        self._cell_of = {patient: 1 for (patient,) in patients}
+        self._reserve_question()
+        self._read_history()
 
     def close(self):
-        self._db.close()
-
-    def cleaning_check(self, query: Query) -> dict | None:
-        """Whether the answer depends on how the data was cleaned. Only the research question has this."""
-        label = self._db.execute("SELECT label FROM answer_check").fetchone()
-        return messages.cleaning_check(label[0]) if label and query.meaning() == self._question else None
-
-    def _patients(self, query: Query) -> set:
-        return {row[0] for row in self._db.execute(*query_sql(query)).fetchall()}
-
-    def _is_safe(self, group: set) -> bool:
-        if len(group) < MIN_COUNT:
-            return False
-        size = len(self._answered) + 2  # everyone, the answered queries and this one
-        cells = Counter(bits | (patient in group) << (size - 1) for patient, bits in self._bits.items())
-        return independent([cell for cell, patients in cells.items() if patients >= MIN_COUNT], size)
-
-    def _remember(self, meaning, group: set):
-        self._answered[meaning] = group
-        for patient in group:
-            self._bits[patient] |= 1 << len(self._answered)
+        self._database.close()
 
     def count(self, query: Query) -> int:
-        for c in query.criteria:
-            if (c.type, c.code) not in self._known:
-                raise UnknownTerm(messages.unknown_term(c, self.terms, MIN_COUNT))
+        for criterion in query.criteria:
+            if (criterion.type, criterion.code) not in self._known:
+                raise UnknownTerm(messages.unknown_term(criterion, self.terms, MIN_COUNT))
         with self._lock:
             meaning = query.meaning()
             if meaning not in self._answered:
                 group = self._patients(query)
                 if not self._is_safe(group):
                     raise Refused(messages.refusal(query, self.terms, MIN_COUNT))
-                entry = {"dataset": self._dataset, "query": query.model_dump(exclude_defaults=True)}
-                with self._history.open("a") as f:  # save before answering
-                    f.write(json.dumps(entry) + "\n")
+                self._save(query)
                 self._remember(meaning, group)
             return len(self._answered[meaning])
+
+    def cleaning_check(self, query: Query) -> dict | None:
+        """Whether the answer depends on the cleaning. Only the research question has this."""
+        label = self._first_value("SELECT label FROM answer_check")
+        if label and query.meaning() == self._question:
+            return messages.cleaning_check(label)
+        return None
+
+    def _first_value(self, sql):
+        row = self._database.execute(sql).fetchone()
+        return row[0] if row else None
+
+    def _patients(self, query: Query) -> set:
+        rows = self._database.execute(*query_sql(query)).fetchall()
+        return {patient for (patient,) in rows}
+
+    def _reserve_question(self):
+        """Count the research question as answered, so no other query can block it."""
+        question = Query.model_validate_json(QUESTION.read_text())
+        self._question = question.meaning()
+        group = self._patients(question)
+        if self._is_safe(group):
+            self._remember(self._question, group)
+
+    def _read_history(self):
+        if not self._history.exists():
+            return
+        for line in self._history.read_text().splitlines():
+            entry = json.loads(line)
+            if entry.get("dataset") == self._dataset:
+                query = Query.model_validate(entry["query"])
+                self._remember(query.meaning(), self._patients(query))
+
+    def _save(self, query: Query):
+        entry = {"dataset": self._dataset, "query": query.model_dump(exclude_defaults=True)}
+        with self._history.open("a") as file:
+            file.write(json.dumps(entry) + "\n")
+
+    def _remember(self, meaning, group: set):
+        self._answered[meaning] = group
+        for patient in group:
+            self._cell_of[patient] |= 1 << len(self._answered)
+
+    def _is_safe(self, group: set) -> bool:
+        """Do the large cells alone still tell all the queries apart, this one included?"""
+        if len(group) < MIN_COUNT:
+            return False
+        position = len(self._answered) + 1
+        cells = Counter(
+            cell | (patient in group) << position for patient, cell in self._cell_of.items()
+        )
+        large_cells = [cell for cell, patients in cells.items() if patients >= MIN_COUNT]
+        return independent(large_cells, position + 1)

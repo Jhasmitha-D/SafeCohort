@@ -1,7 +1,4 @@
-"""Check a CSV file line by line, so one broken row can never damage another.
-
-Clear mistakes are repaired and counted. A row that would need a guess is rejected with its number.
-"""
+"""Check a CSV file line by line, so one broken row can never damage another."""
 
 import codecs
 import csv
@@ -10,28 +7,28 @@ from collections import Counter, deque
 from dataclasses import dataclass, field
 
 REPAIRS = ("stray_quote", "extra_blank_cells", "odd_character")
-MAX_LINE = 1_000_000  # characters
-MAX_JOINED = 50       # lines one quoted cell may span
+MAX_LINE = 1_000_000
+MAX_JOINED = 50
 
 
 @dataclass
 class Checked:
     good: int = 0
-    bad: list[int] = field(default_factory=list)           # row numbers
-    repaired: Counter = field(default_factory=Counter)     # rule -> rows
+    bad: list[int] = field(default_factory=list)
+    repaired: Counter = field(default_factory=Counter)
 
 
 def read_lines(path):
-    """Every line as UTF-8 without its ending (\\n, \\r\\n or \\r), and whether it was decoded oddly."""
-    with open(path, "rb") as f:
-        start = f.read(4)
+    """Every line as UTF-8 without its ending, and whether it held odd characters."""
+    with open(path, "rb") as file:
+        start = file.read(4)
     if start.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        with open(path, encoding="utf-16", errors="replace") as f:
-            for line in f:
+        with open(path, encoding="utf-16", errors="replace") as file:
+            for line in file:
                 yield line.rstrip("\n").encode(), "\ufffd" in line
         return
-    with open(path, "rb") as f:
-        for number, chunk in enumerate(f):
+    with open(path, "rb") as file:
+        for number, chunk in enumerate(file):
             if number == 0:
                 chunk = chunk.removeprefix(codecs.BOM_UTF8)
             for line in chunk.rstrip(b"\r\n").split(b"\r"):
@@ -44,7 +41,6 @@ def _tidy(line):
     try:
         return line.decode().replace("\0", "").encode(), b"\0" in line
     except UnicodeDecodeError:
-        # Windows text saved without UTF-8 is by far the usual cause, and reads back in full.
         return line.decode("cp1252", "replace").replace("\0", "").encode(), True
 
 
@@ -52,8 +48,8 @@ def check(path, copy, delimiter, columns):
     """Write the usable rows to `copy`, each with its row number in front."""
     result, mark = Checked(), delimiter.encode()
     lines = enumerate(read_lines(path))
-    next(lines, None)  # the header
-    waiting = deque()  # lines looked at while joining, but not used
+    next(lines, None)
+    waiting = deque()
 
     def parse(text):
         try:
@@ -107,7 +103,7 @@ def check(path, copy, delimiter, columns):
                 return result
             number, (line, odd) = item
             if not line.strip():
-                continue  # a blank line isn't a record
+                continue
             rule = None
             if len(line) > MAX_LINE:
                 cells = None

@@ -1,10 +1,5 @@
-"""The rules every cleaning step shares: why a row is rejected, how it is logged and counted.
+"""The rules every cleaning step shares: why a row is rejected, how it is logged and counted."""
 
-Each table is cleaned in the same three steps:
-1. Stage: parse dates, tidy codes and find the first rule each row breaks.
-2. Reject: log broken rows and exact repeats with a reason.
-3. Write: copy the good rows out with made-up IDs, shifted dates and ages.
-"""
 from .dates import learn_date_order
 from .privacy import REMOVED
 
@@ -14,7 +9,9 @@ REASONS = {
     "blank_field": "a required field is blank",
     "unknown_patient": "the patient is not in patients.csv, or their row was rejected",
     "identifying_code": "the code holds something that identifies a person",
-    "ambiguous_date": "the day and month could be either way round, and nothing in the file settles it",
+    "ambiguous_date": (
+        "the day and month could be either way round, and nothing in the file settles it"
+    ),
     "impossible_date": "the date can't be read or doesn't exist",
     "before_birth": "the date is before the patient was born",
     "future_date": "the date is in the future",
@@ -23,7 +20,9 @@ REASONS = {
     "implausible_value": "the value is outside the believable range for this test",
     "repeated_row": "an identical record is already kept",
     "repeated_patient": "this patient is already kept, with the same birth date",
-    "conflicting_patient": "this patient is listed with different birth dates, so no age can be trusted",
+    "conflicting_patient": (
+        "this patient is listed with different birth dates, so no age can be trusted"
+    ),
 }
 
 SHARED_RULES = ["blank_field", "ambiguous_date", "impossible_date", "future_date"]
@@ -36,48 +35,61 @@ RULES = {
 }
 
 AGE_ON = """
--- Whole years, counted on the calendar dates as written.
-CREATE TEMP MACRO age_on(birth, day) AS
-    year(day) - year(birth) - CASE WHEN strftime(day, '%m%d') < strftime(birth, '%m%d') THEN 1 ELSE 0 END;
+    CREATE TEMP MACRO age_on(birth, day) AS
+        year(day) - year(birth)
+        - CASE WHEN strftime(day, '%m%d') < strftime(birth, '%m%d') THEN 1 ELSE 0 END
 """
 
 
-def prepare(con):
-    """What the cleaning of every table needs first."""
-    con.execute(AGE_ON)
-    learn_date_order(con)
-    _tidy_codes(con)
+def prepare(connection):
+    connection.execute(AGE_ON)
+    learn_date_order(connection)
+    _tidy_codes(connection)
 
 
-def _tidy_codes(con):
+def _tidy_codes(connection):
     """Spreadsheets save the code 44054006 as 44054006.0."""
-    for name in ("conditions", "medications", "observations"):
-        rows = con.execute(
-            f"""UPDATE raw_{name} SET CODE = regexp_replace(trim(CODE), '\\.0+$', '')
-                WHERE regexp_full_match(trim(CODE), '\\d+\\.0+')""").fetchone()[0]
-        con.execute("INSERT INTO rule_log VALUES (?, 'code_rewritten', 'changed', ?)", [f"{name}.csv", rows])
+    for table in ("conditions", "medications", "observations"):
+        rows = connection.execute(
+            f"""
+            UPDATE raw_{table} SET CODE = regexp_replace(trim(CODE), '\\.0+$', '')
+            WHERE regexp_full_match(trim(CODE), '\\d+\\.0+')
+            """
+        ).fetchone()[0]
+        log_rule(connection, table, "code_rewritten", "changed", rows)
 
 
-def count_rows(con, name, rule, action, query):
-    rows = con.execute(query).fetchone()[0]
-    con.execute("INSERT INTO rule_log VALUES (?, ?, ?, ?)", [f"{name}.csv", rule, action, rows])
-
-
-def reject(con, name):
-    """Log every staged row that broke a rule, and count rows per rule."""
-    con.execute("CREATE OR REPLACE TEMP TABLE reasons (rule VARCHAR, reason VARCHAR)")
-    con.executemany("INSERT INTO reasons VALUES (?, ?)", list(REASONS.items()))
-    con.execute(
-        f"""INSERT INTO rejected_rows
-            SELECT source, rn, rule, reason FROM staged_{name} JOIN reasons USING (rule)
-            ORDER BY source, rn"""
+def log_rule(connection, table, rule, action, rows):
+    connection.execute(
+        "INSERT INTO rule_log VALUES (?, ?, ?, ?)", [f"{table}.csv", rule, action, rows]
     )
-    con.execute(
-        f"""INSERT INTO rule_log
-            SELECT '{name}.csv', r.rule, 'removed', count(s.rule)
-            FROM (SELECT unnest(?) AS rule) r LEFT JOIN staged_{name} s USING (rule) GROUP BY r.rule""",
-        [RULES[name]],
+
+
+def count_good_rows(connection, table, checks):
+    """Log how many of the kept rows pass each test. `checks` lists (rule, action, test)."""
+    for rule, action, test in checks:
+        rows = connection.execute(
+            f"SELECT count(*) FROM staged_{table} WHERE rule IS NULL AND ({test})"
+        ).fetchone()[0]
+        log_rule(connection, table, rule, action, rows)
+
+
+def reject(connection, table):
+    connection.execute("CREATE OR REPLACE TEMP TABLE reasons (rule VARCHAR, reason VARCHAR)")
+    connection.executemany("INSERT INTO reasons VALUES (?, ?)", list(REASONS.items()))
+    connection.execute(
+        f"""
+        INSERT INTO rejected_rows
+        SELECT source, row_in_file, rule, reason
+        FROM staged_{table} JOIN reasons USING (rule)
+        ORDER BY source, row_in_file
+        """
     )
+    broken = dict(
+        connection.execute(f"SELECT rule, count(*) FROM staged_{table} GROUP BY rule").fetchall()
+    )
+    for rule in RULES[table]:
+        log_rule(connection, table, rule, "removed", broken.get(rule, 0))
 
 
 def date_rules(date_column):
@@ -92,7 +104,13 @@ def date_rules(date_column):
         WHEN day > current_date THEN 'future_date'"""
 
 
-def total_rules(con):
-    """Add up the log to one line per file and rule."""
-    con.execute("""INSERT INTO rule_counts
-                   SELECT source_file, rule, action, sum(row_count) FROM rule_log GROUP BY ALL ORDER BY ALL""")
+def total_rules(connection):
+    connection.execute(
+        """
+        INSERT INTO rule_counts
+        SELECT source_file, rule, action, sum(row_count)
+        FROM rule_log
+        GROUP BY ALL
+        ORDER BY ALL
+        """
+    )

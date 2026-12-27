@@ -6,7 +6,7 @@ requires-python = ">=3.11"
 dependencies = ["duckdb>=1.1", "fastapi", "uvicorn", "pydantic>=2"]
 
 [project.optional-dependencies]
-dev = ["pytest", "httpx"]
+dev = ["pytest", "httpx", "ruff"]
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -21,3 +21,15 @@ clinical = ["*.sql", "*.json", "pipeline/*.txt", "query/*.json", "query/*.html",
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.format]
+skip-magic-trailing-comma = true
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+
+[tool.ruff.lint.isort]
+split-on-trailing-comma = false

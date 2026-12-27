@@ -1,8 +1,4 @@
-"""Find the CSV files in whatever the user has: a folder, a zip, or files, split or combined.
-
-A file is recognised by its columns, and by its name only where columns can't decide. Diagnoses and
-prescriptions can have the same columns, so a file that could be either is never guessed at.
-"""
+"""Find the CSV files in whatever the user has: a folder, a zip, or files, split or combined."""
 
 import csv
 import re
@@ -20,21 +16,39 @@ TABLES = {
     "observations": ["DATE", "PATIENT", "CODE", "DESCRIPTION", "VALUE", "UNITS", "TYPE"],
 }
 
-# Other spellings of a column, compared without case, spaces or punctuation.
 ALIASES = {
-    "patientid": "PATIENT", "dob": "BIRTHDATE", "dateofbirth": "BIRTHDATE",
-    "dateofdeath": "DEATHDATE", "sex": "GENDER", "unit": "UNITS",
+    "patientid": "PATIENT",
+    "dob": "BIRTHDATE",
+    "dateofbirth": "BIRTHDATE",
+    "dateofdeath": "DEATHDATE",
+    "sex": "GENDER",
+    "unit": "UNITS",
 }
-# Words that name a table, in a file name or in a column that labels each row.
 WORDS = {
-    "patient": "patients", "condition": "conditions", "diagnos": "conditions",
-    "medication": "medications", "prescription": "medications", "drug": "medications",
-    "observation": "observations", "lab": "observations",
+    "patient": "patients",
+    "condition": "conditions",
+    "diagnos": "conditions",
+    "medication": "medications",
+    "prescription": "medications",
+    "drug": "medications",
+    "observation": "observations",
+    "lab": "observations",
 }
 LABEL_COLUMNS = {"TABLE", "TABLENAME", "RECORD", "RECORDTYPE", "FILE", "SOURCEFILE"}
-# Other files that come with the same kind of export. No question here needs them.
-NOT_NEEDED = ("allerg", "careplan", "claim", "device", "encounter", "imaging", "immunization",
-              "organization", "payer", "procedure", "provider", "suppl")
+NOT_NEEDED = (
+    "allerg",
+    "careplan",
+    "claim",
+    "device",
+    "encounter",
+    "imaging",
+    "immunization",
+    "organization",
+    "payer",
+    "procedure",
+    "provider",
+    "suppl",
+)
 
 
 class InputError(Exception):
@@ -43,18 +57,18 @@ class InputError(Exception):
 
 @dataclass
 class Source:
-    label: str          # the path the user would recognise
+    label: str
     path: Path
     delimiter: str
-    header: list[str]   # standard column names, in file order
-    table: str | None   # None means each row has to be sorted into a table
+    header: list[str]
+    table: str | None
 
 
-def find_sources(inputs, temp):
+def find_sources(inputs, temporary_folder):
     """Return the files to read, and [(file, reason)] for the files left out."""
     sources, skipped = [], []
     for number, item in enumerate(inputs):
-        for label, path in _csv_files(Path(item), Path(temp) / str(number), skipped):
+        for label, path in _csv_files(Path(item), Path(temporary_folder) / str(number), skipped):
             found = _recognise(label, path)
             if isinstance(found, Source):
                 sources.append(found)
@@ -69,16 +83,16 @@ def find_sources(inputs, temp):
     return sources, skipped
 
 
-def _csv_files(item, temp, skipped):
+def _csv_files(item, temporary_folder, skipped):
     if item.is_dir():
-        # Look deeper only when the folder itself has no CSV files.
-        files = sorted(p for p in item.iterdir() if _is_csv(p)) or sorted(
-            p for p in item.rglob("*") if _is_csv(p))
-        return [(p.relative_to(item).as_posix(), p) for p in files]
+        files = sorted(path for path in item.iterdir() if _is_csv(path))
+        if not files:
+            files = sorted(path for path in item.rglob("*") if _is_csv(path))
+        return [(path.relative_to(item).as_posix(), path) for path in files]
     if not item.is_file():
         raise InputError(f"{item} doesn't exist")
     if zipfile.is_zipfile(item):
-        return _unzip(item, temp, skipped)
+        return _unzip(item, temporary_folder, skipped)
     return [(item.name, item)]
 
 
@@ -87,20 +101,24 @@ def _is_csv(path):
     return path.suffix.lower() == ".csv" and not path.name.startswith(".")
 
 
-def _unzip(item, temp, skipped):
-    temp.mkdir()
+def _unzip(item, temporary_folder, skipped):
+    temporary_folder.mkdir()
     files = []
     try:
         with zipfile.ZipFile(item) as archive:
-            members = [m for m in archive.infolist() if not m.is_dir() and "__MACOSX" not in m.filename]
-            if sum(m.file_size for m in members) > shutil.disk_usage(temp).free:
+            members = [
+                member
+                for member in archive.infolist()
+                if not member.is_dir() and "__MACOSX" not in member.filename
+            ]
+            needed = sum(member.file_size for member in members)
+            if needed > shutil.disk_usage(temporary_folder).free:
                 raise InputError(f"{item.name} needs more disk space than is free")
             for number, member in enumerate(members):
                 if not _is_csv(member.filename):
                     skipped.append((member.filename, "it is not a CSV file"))
                     continue
-                # Saved under a number, so a path inside the zip can't choose where it lands.
-                path = temp / f"{number}.csv"
+                path = temporary_folder / f"{number}.csv"
                 with archive.open(member) as packed, open(path, "wb") as out:
                     shutil.copyfileobj(packed, out)
                 files.append((member.filename, path))
@@ -142,8 +160,9 @@ def _recognise(label, path):
 
     if has["events"] and not has["prescriptions"] and not columns & LABEL_COLUMNS:
         raise InputError(
-            f"{label} could hold diagnoses or prescriptions. Put 'conditions' or 'medications' in its "
-            "file name, or add a TABLE column that says which each row is")
+            f"{label} could hold diagnoses or prescriptions. Put 'conditions' or 'medications' in "
+            "its file name, or add a TABLE column that says which each row is"
+        )
     if not (has["patients"] or has["events"] or has["observations"]):
         return "its columns don't match patients, diagnoses, prescriptions or lab results"
     return Source(label, path, delimiter, header, None)

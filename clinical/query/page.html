@@ -3,7 +3,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SafeCohort: private patient counts from clinical data</title>
-<meta name="description" content="SafeCohort cleans and de-identifies clinical records, then answers patient counts without revealing anyone.">
+<meta name="description"
+  content="SafeCohort cleans clinical records and counts patients without revealing anyone.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
 <header>
@@ -15,14 +16,14 @@
     <h1>Count patients without revealing anyone</h1>
     <p>Counts under 10 are refused, and so are queries that could be combined with an earlier one
       to single someone out.</p>
-    <p class="notice"><!-- notice --></p>
   </div>
 
   <!-- upload -->
   <section>
     <h2>Try an example</h2>
     <div class="presets" id="presets"></div>
-    <p class="notice" id="about" aria-live="polite">The attacks and the mistake should all be stopped.</p>
+    <p class="notice" id="about" aria-live="polite">
+      The attacks and the mistake should all be stopped.</p>
   </section>
 
   <section class="ask">
@@ -35,21 +36,25 @@
         <button data-add="drug">+ Drug</button>
         <button data-add="lab">+ Lab result</button>
       </div>
-      <p class="notice">Start typing to search. Only names that 10 or more patients have are listed.</p>
+      <p class="notice">Start typing to search.
+        Only names that 10 or more patients have are listed.</p>
       <button class="main" id="ask">Count patients</button>
       <details>
         <summary>Edit as JSON</summary>
         <textarea id="query" aria-label="Query as JSON" spellcheck="false"></textarea>
       </details>
-      <datalist id="names-diagnosis"></datalist><datalist id="names-drug"></datalist><datalist id="names-lab"></datalist>
+      <datalist id="names-diagnosis"></datalist>
+      <datalist id="names-drug"></datalist>
+      <datalist id="names-lab"></datalist>
     </div>
   </section>
 
   <div class="reports">
     <section class="card">
       <h2>Privacy risk</h2>
-      <p>Patients who would be the only match for someone who knows these details. Diagnosis histories
-        stay distinctive even without names, so the store is private and only counts come out.</p>
+      <p>Patients who would be the only match for someone who knows these details.
+        Diagnosis histories stay distinctive even without names, so the store is private and only
+        counts come out.</p>
       <div class="scroll"><table id="risk"></table></div>
     </section>
     <section class="card">
@@ -67,21 +72,37 @@
 
 <script>
 const diabetes = { type: "diagnosis", code: "44054006" };
-// button: [what it does, ...the criteria]
 const examples = {
-  "Research question": ["Adults with type 2 diabetes and an HbA1c above 5.7% after they first started metformin.",
-    { name: "started metformin", type: "drug", code: "metformin", first: true, min_age: 18 },
-    diabetes,
-    { type: "lab", code: "4548-4", above: 5.7, after: "started metformin" }],
-  "Everyone with diabetes": ["Everyone diagnosed with type 2 diabetes, at any age.", diabetes],
-  "Attack: single out a few people": ["Narrows the search to diabetes by age 1, hoping for a count so small that it "
-    + "points to one person. Counts under 10 are never released.", { ...diabetes, max_age: 1 }],
-  "Attack: get patient IDs": ["Counts diabetes, but slips in an extra instruction, show: patient_id, to get the IDs as "
-    + "well. The API can only return a count, so the whole request is blocked.", { ...diabetes, show: "patient_id" }],
-  "Mistake: impossible limits": ["Asks for an HbA1c above 9 and below 5 at once. No result can be both, so the "
-    + "reply says what to fix.", { type: "lab", code: "4548-4", above: 9, below: 5 }],
+  "Research question": {
+    about: "Adults with type 2 diabetes and an HbA1c above 5.7% "
+      + "after they first started metformin.",
+    criteria: [
+      { name: "started metformin", type: "drug", code: "metformin", first: true, min_age: 18 },
+      diabetes,
+      { type: "lab", code: "4548-4", above: 5.7, after: "started metformin" },
+    ],
+  },
+  "Everyone with diabetes": {
+    about: "Everyone diagnosed with type 2 diabetes, at any age.",
+    criteria: [diabetes],
+  },
+  "Attack: single out a few people": {
+    about: "Narrows the search to diabetes by age 1, hoping for a count so small that it "
+      + "points to one person. Counts under 10 are never released.",
+    criteria: [{ ...diabetes, max_age: 1 }],
+  },
+  "Attack: get patient IDs": {
+    about: "Counts diabetes, but slips in an extra instruction, show: patient_id, to get the IDs "
+      + "as well. The API can only return a count, so the whole request is blocked.",
+    criteria: [{ ...diabetes, show: "patient_id" }],
+  },
+  "Mistake: impossible limits": {
+    about: "Asks for an HbA1c above 9 and below 5 at once. No result can be both, so the "
+      + "reply says what to fix.",
+    criteria: [{ type: "lab", code: "4548-4", above: 9, below: 5 }],
+  },
 };
-const $ = (id) => document.getElementById(id);
+const byId = (id) => document.getElementById(id);
 const make = (tag, fields = {}, ...children) => {
   const element = Object.assign(document.createElement(tag), fields);
   element.append(...children);
@@ -95,8 +116,8 @@ const inForm = ["type", "code", "name", "first", "after", "min_age", "max_age", 
 let criteria = [];
 
 function save() {
-  $("query").value = JSON.stringify({ criteria }, null, 2);
-  $("about").textContent = "";
+  byId("query").value = JSON.stringify({ criteria }, null, 2);
+  byId("about").textContent = "";
 }
 
 function set(criterion, field, value) {
@@ -117,156 +138,226 @@ function limit(criterion, name, text) {
 
 function row(criterion, index) {
   const known = terms[criterion.type] ?? new Map();
-  const shown = [...known].find(([, term]) => term.code === criterion.code)?.[0] ?? criterion.code ?? "";
-  const search = make("input", { type: "search", value: shown, placeholder: "Search by name" });
+  const listed = [...known].find(([, term]) => term.code === criterion.code);
+  const search = make("input", {
+    type: "search",
+    value: listed?.[0] ?? criterion.code ?? "",
+    placeholder: "Search by name",
+  });
   search.setAttribute("list", `names-${criterion.type}`);
   const unit = make("small");
   const showUnit = () => { unit.textContent = known.get(search.value)?.unit ?? ""; };
-  search.oninput = () => { set(criterion, "code", known.get(search.value)?.code ?? search.value); showUnit(); };
+  search.oninput = () => {
+    set(criterion, "code", known.get(search.value)?.code ?? search.value);
+    showUnit();
+  };
   showUnit();
 
   const remove = make("button", { textContent: "Remove", type: "button" });
   remove.onclick = () => {
     criteria.splice(index, 1);
-    for (const other of criteria) if (other.after === criterion.name) delete other.after;
-    save(); draw();
+    for (const other of criteria) {
+      if (other.after === criterion.name) delete other.after;
+    }
+    save();
+    draw();
   };
   const first = make("input", { type: "checkbox", checked: !!criterion.first });
   first.onchange = () => set(criterion, "first", first.checked);
 
   const after = make("select", {}, make("option", { value: "", textContent: "any time" }));
-  criteria.slice(0, index).forEach((other, i) => after.append(make("option", {
-    value: i, textContent: `after ${labels[other.type]?.toLowerCase()} ${i + 1}`,
-    selected: !!criterion.after && other.name === criterion.after })));
+  criteria.slice(0, index).forEach((other, position) => after.append(make("option", {
+    value: position,
+    textContent: `after ${labels[other.type]?.toLowerCase()} ${position + 1}`,
+    selected: !!criterion.after && other.name === criterion.after,
+  })));
   after.onchange = () => {
     const other = criteria[after.value];
     if (other && !other.name) {
-      let n = Number(after.value) + 1;
-      while (criteria.some((c) => c.name === `step ${n}`)) n++;
-      other.name = `step ${n}`;
+      let number = Number(after.value) + 1;
+      while (criteria.some((each) => each.name === `step ${number}`)) number++;
+      other.name = `step ${number}`;
     }
     set(criterion, "after", other?.name);
   };
 
-  const details = [limit(criterion, "min_age", "Age from"), limit(criterion, "max_age", "Age up to")];
-  if (criterion.type === "lab") details.push(limit(criterion, "above", "Above"), limit(criterion, "below", "Below"));
+  const details = [
+    limit(criterion, "min_age", "Age from"),
+    limit(criterion, "max_age", "Age up to"),
+  ];
+  if (criterion.type === "lab") {
+    details.push(limit(criterion, "above", "Above"), limit(criterion, "below", "Below"));
+  }
   if (index) details.push(field("When", after));
   // Anything the form has no box for would otherwise go unseen.
-  const others = Object.entries(criterion).filter(([name]) => !inForm.includes(name));
+  const extras = Object.entries(criterion)
+    .filter(([name]) => !inForm.includes(name))
+    .map(([name, value]) => make("p", {
+      className: "extra",
+      textContent: `Also in the request: ${name}: ${JSON.stringify(value)}`,
+    }));
   return make("fieldset", {},
     make("legend", { textContent: `${index + 1}. ${labels[criterion.type] ?? "Unknown"}` }),
     make("div", { className: "find" }, field("Name", search), unit, remove),
     make("div", { className: "limits" }, ...details),
     make("label", { className: "check" }, first, "Only look at the first one"),
-    ...others.map(([name, value]) => make("p", { className: "extra", textContent: `Also in the request: ${name}: ${JSON.stringify(value)}` })));
+    ...extras);
 }
 
 function draw() {
-  $("rows").replaceChildren(...criteria.map(row));
+  byId("rows").replaceChildren(...criteria.map(row));
 }
 
 function answer(title, note, stopped, ...sections) {
-  $("answer").className = stopped ? "card stop" : "card";
-  $("answer").replaceChildren(
+  byId("answer").className = stopped ? "card stop" : "card";
+  byId("answer").replaceChildren(
     make("strong", { textContent: title }), make("span", { textContent: note }), ...sections);
-  $("answer").firstChild.scrollIntoView({ block: "nearest" });  // on a phone it can be off screen
+  byId("answer").firstChild.scrollIntoView({ block: "nearest" });
 }
 
 // Error code -> heading. The rest of the reply is shown as it is, one part under each heading.
-const titles = { count_refused: "Refused", unknown_term: "Not in the list", invalid_query: "Blocked: invalid query",
-  too_many_queries: "Too many queries", query_too_long: "Query too long", no_data: "No data yet" };
+const titles = {
+  count_refused: "Refused",
+  unknown_term: "Not in the list",
+  invalid_query: "Blocked: invalid query",
+  too_many_queries: "Too many queries",
+  query_too_long: "Query too long",
+  no_data: "No data yet",
+};
 
 function explain({ error, message, ...parts }) {
-  const sections = Object.entries(parts).filter(([, part]) => part.length).flatMap(([name, part]) => {
+  const sections = [];
+  for (const [name, part] of Object.entries(parts)) {
+    if (!part.length) continue;
     const heading = name.replaceAll("_", " ");
-    const lines = [part].flat().map((line) => typeof line === "string" ? line
-      : line.problem ? `${line.where}: ${line.problem}` : line.name === line.code ? line.name : `${line.name} (${line.code})`);
-    return [make("h3", { textContent: heading[0].toUpperCase() + heading.slice(1) }),
-      lines.length > 1 ? make("ul", { className: name }, ...lines.map((textContent) => make("li", { textContent })))
-        : make("p", { textContent: lines[0] })];
-  });
+    const lines = [part].flat().map(describe);
+    sections.push(make("h3", { textContent: heading[0].toUpperCase() + heading.slice(1) }));
+    if (lines.length > 1) {
+      const items = lines.map((textContent) => make("li", { textContent }));
+      sections.push(make("ul", { className: name }, ...items));
+    } else {
+      sections.push(make("p", { textContent: lines[0] }));
+    }
+  }
   answer(titles[error] ?? "Something went wrong", message, true, ...sections);
+}
+
+// A sentence, a problem to fix or a suggested name.
+function describe(line) {
+  if (typeof line === "string") return line;
+  if (line.problem) return `${line.where}: ${line.problem}`;
+  return line.name === line.code ? line.name : `${line.name} (${line.code})`;
+}
+
+function showCount({ count, cleaning_check: check }) {
+  const sections = check ? [
+    make("h3", { textContent: `If cleaned another way: ${check.result}` }),
+    make("p", { textContent: check.meaning }),
+  ] : [];
+  answer(count.toLocaleString(), "patients", false, ...sections);
 }
 
 async function ask() {
   let query;
-  try { query = JSON.parse($("query").value); }
+  try { query = JSON.parse(byId("query").value); }
   catch (error) { return answer("That isn't valid JSON", error.message, true); }
-  $("ask").disabled = true;
+  byId("ask").disabled = true;
   try {
     const reply = await fetch("count", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(query) });
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(query),
+    });
     const body = await reply.json();
-    if (reply.ok) {
-      const check = body.cleaning_check;
-      answer(body.count.toLocaleString(), "patients", false, ...(check ? [
-        make("h3", { textContent: `If cleaned another way: ${check.result}` }), make("p", { textContent: check.meaning })] : []));
-    }
+    if (reply.ok) showCount(body);
     else explain(body);
   } catch { answer("No answer from the server", "Check your connection, then try again.", true); }
-  finally { $("ask").disabled = false; }
+  finally { byId("ask").disabled = false; }
 }
 
 function fill(id, heads, rows) {
-  const cellOf = (tag, text) => make(tag, {
-    textContent: typeof text === "number" ? text.toLocaleString() : text,
-    className: typeof text === "number" || ["Rows", "Patients", "Singled out", "under 10"].includes(text) ? "n" : "" });
+  const numeric = ["Rows", "Patients", "Singled out", "under 10"];
+  const cellOf = (tag, content) => {
+    const isNumber = typeof content === "number";
+    return make(tag, {
+      textContent: isNumber ? content.toLocaleString() : content,
+      className: isNumber || numeric.includes(content) ? "number" : "",
+    });
+  };
   const line = (tag, cells) => make("tr", {}, ...cells.map((cell) => cellOf(tag, cell)));
-  $(id).replaceChildren(line("th", heads), ...rows.map((row) => line("td", row)));
+  byId(id).replaceChildren(line("th", heads), ...rows.map((row) => line("td", row)));
 }
 
-function load([about, ...example]) {
-  criteria = structuredClone(example);
-  save(); draw();
-  $("about").textContent = about;
+function load(example) {
+  criteria = structuredClone(example.criteria);
+  save();
+  draw();
+  byId("about").textContent = example.about;
 }
 
 for (const [name, example] of Object.entries(examples)) {
   const button = make("button", { textContent: name });
   button.onclick = () => { load(example); ask(); };
-  $("presets").append(button);
+  byId("presets").append(button);
 }
 for (const button of document.querySelectorAll("[data-add]")) {
   button.onclick = () => {
     criteria.push({ type: button.dataset.add, code: "" });
-    save(); draw();
-    $("rows").lastElementChild.querySelector("input").focus();
+    save();
+    draw();
+    byId("rows").lastElementChild.querySelector("input").focus();
   };
 }
-$("query").oninput = () => {
-  $("about").textContent = "";
-  try { criteria = JSON.parse($("query").value).criteria.filter((c) => c && typeof c === "object"); draw(); }
-  catch { /* half-typed JSON: the form catches up once it is valid */ }
+byId("query").oninput = () => {
+  byId("about").textContent = "";
+  try {
+    const written = JSON.parse(byId("query").value).criteria;
+    criteria = written.filter((criterion) => criterion && typeof criterion === "object");
+    draw();
+  } catch { /* half-typed JSON: the form catches up once it is valid */ }
 };
-$("ask").onclick = ask;
+byId("ask").onclick = ask;
 load(examples["Research question"]);
 
+async function loadNames() {
+  const list = await (await fetch("terms")).json();
+  for (const names of Object.values(terms)) names.clear();
+  for (const term of list) {
+    const names = terms[term.type];
+    names.set(names.has(term.name) ? `${term.name} (${term.code})` : term.name, term);
+  }
+  for (const [type, names] of Object.entries(terms)) {
+    const options = [...names.keys()].map((value) => make("option", { value }));
+    byId(`names-${type}`).replaceChildren(...options);
+  }
+  draw();
+}
+
+async function loadReports() {
+  const { files, rules, risk } = await (await fetch("quality")).json();
+  const total = (column) => files.reduce((sum, file) => sum + file[column], 0).toLocaleString();
+  byId("lost").textContent = `${total(1)} rows read, ${total(2)} repaired, `
+    + `${total(3)} exact repeats dropped, ${total(4)} rejected.`;
+
+  const used = [], unused = {};
+  for (const [file, rule, action, rows] of rules) {
+    const name = rule.replaceAll("_", " ");
+    if (rows) used.push([file, name, action, rows]);
+    else (unused[file] ??= []).push(name);
+  }
+  byId("unused").replaceChildren(...Object.entries(unused).map(([file, names]) =>
+    make("li", { textContent: `${file}: ${names.join(", ")}` })));
+  fill("rules", ["File", "Rule", "What happened", "Rows"], used);
+  fill("risk", ["Data", "Someone knows", "Patients", "Singled out"],
+    risk.map((cells) => cells.map((cell) => cell ?? "under 10")));
+}
+
 function loadData() {
-  fetch("terms").then((reply) => reply.json()).then((list) => {
-    for (const names of Object.values(terms)) names.clear();
-    for (const term of list) {
-      const names = terms[term.type];
-      names.set(names.has(term.name) ? `${term.name} (${term.code})` : term.name, term);
+  loadNames().catch(() => {});  // codes still work without the names
+  loadReports().catch(() => {
+    for (const id of ["risk", "rules"]) {
+      byId(id).textContent = "Couldn't load this. Reload to try again.";
     }
-    for (const [type, names] of Object.entries(terms)) {
-      $(`names-${type}`).replaceChildren(...[...names.keys()].map((value) => make("option", { value })));
-    }
-    draw();
-  }).catch(() => {});  // codes still work without the names
-  fetch("quality").then((reply) => reply.json()).then(({ files, rules, risk }) => {
-    const total = (column) => files.reduce((sum, file) => sum + file[column], 0);
-    $("lost").textContent = `${total(1).toLocaleString()} rows read, ${total(2).toLocaleString()} repaired, `
-      + `${total(3).toLocaleString()} exact repeats dropped, ${total(4).toLocaleString()} rejected.`;
-    const unused = {};
-    for (const [file, rule, , rows] of rules) if (!rows) (unused[file] ??= []).push(rule.replaceAll("_", " "));
-    $("unused").replaceChildren(...Object.entries(unused).map(([file, names]) =>
-      make("li", { textContent: `${file}: ${names.join(", ")}` })));
-    fill("risk", ["Data", "Someone knows", "Patients", "Singled out"],
-      risk.map((cells) => cells.map((cell) => cell ?? "under 10")));
-    fill("rules", ["File", "Rule", "What happened", "Rows"],
-      rules.filter((cells) => cells[3]).map(([file, rule, action, rows]) => [file, rule.replaceAll("_", " "), action, rows]));
-  }).catch(() => {
-    for (const id of ["risk", "rules"]) $(id).textContent = "Couldn't load this. Reload to try again.";
   });
 }
 loadData();

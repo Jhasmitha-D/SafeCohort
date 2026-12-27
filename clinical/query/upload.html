@@ -1,7 +1,7 @@
 <section class="card editor" id="load">
   <h2>Load a dataset</h2>
-  <p>Drop in the zip, or one or more CSV files. They are cleaned and de-identified on this computer, and
-    the raw files are deleted straight afterwards.</p>
+  <p>Drop in the zip, or one or more CSV files. They are cleaned and de-identified on this computer,
+    and the raw files are deleted straight afterwards.</p>
   <input type="file" id="files" accept=".zip,.csv" multiple aria-label="Zip or CSV files">
   <button class="main" id="send">Clean and load</button>
   <div id="loaded" aria-live="polite"></div>
@@ -23,6 +23,36 @@
     if (!reply.ok) throw new Error(result.message ?? "The file couldn't be sent.");
     return result;
   };
+  const report = (done) => {
+    const count = (value) => value.toLocaleString();
+    const lines = [];
+    for (const [file, tables] of done.read) {
+      const parts = Object.entries(tables).map(([table, rows]) => `${count(rows)} ${table}`);
+      lines.push(`${file}: read as ${parts.join(", ")}`);
+    }
+    for (const [file, why] of done.skipped) lines.push(`${file}: not used, because ${why}`);
+    for (const [file, read, repaired, repeated, lost] of done.files) {
+      if (!repaired && !repeated && !lost) continue;
+      const share = (100 * lost / read).toFixed(2);
+      lines.push(`${file}: ${count(repaired)} rows repaired, ${count(repeated)} repeats dropped, `
+        + `${count(lost)} rejected (${share}%)`);
+    }
+    for (const [code, , name, rows] of done.unconfirmed_drugs) {
+      lines.push(`Drug name to check: ${name} (code ${code}, ${count(rows)} rows)`);
+    }
+    for (const [name, ingredient, why] of done.refused_drug_names) {
+      lines.push(`Not used from your drug list: ${name} as ${ingredient}, because ${why}`);
+    }
+    if (done.lost_from_answer) {
+      lines.push(`Warning: ${count(done.lost_from_answer)} rejected rows could change the `
+        + "research question's answer.");
+    }
+    if (done.unconfirmed_for_answer) {
+      lines.push(`Warning: ${count(done.unconfirmed_for_answer)} prescriptions may be for the `
+        + "research question's drug, but their drug name isn't confirmed.");
+    }
+    return lines;
+  };
   document.getElementById("send").onclick = async (event) => {
     if (!files.files.length) return say("Choose a zip or CSV files first.");
     event.target.disabled = true;
@@ -33,18 +63,7 @@
       }
       say("Cleaning. The full dataset takes about half a minute...");
       const done = await put("build");
-      const n = (value) => value.toLocaleString();
-      say(...done.read.map(([file, tables]) =>
-            `${file}: read as ${Object.entries(tables).map(([table, rows]) => `${n(rows)} ${table}`).join(", ")}`),
-        ...done.skipped.map(([file, why]) => `${file}: not used, because ${why}`),
-        ...done.files.filter(([, , repaired, repeated, lost]) => repaired || repeated || lost).map(
-          ([file, read, repaired, repeated, lost]) => `${file}: ${n(repaired)} rows repaired, ${n(repeated)} repeats `
-            + `dropped, ${n(lost)} rejected (${(100 * lost / read).toFixed(2)}%)`),
-        ...done.unconfirmed_drugs.map(([code, , name, rows]) => `Drug name to check: ${name} (code ${code}, ${n(rows)} rows)`),
-        ...done.refused_drug_names.map(([name, ingredient, why]) => `Not used from your drug list: ${name} as ${ingredient}, because ${why}`),
-        ...(done.lost_from_answer ? [`Warning: ${n(done.lost_from_answer)} rejected rows could change the research question's answer.`] : []),
-        ...(done.unconfirmed_for_answer ? [`Warning: ${n(done.unconfirmed_for_answer)} prescriptions may be for the research question's drug, but their drug name isn't confirmed.`] : []),
-        "Ready. Ask a question below.");
+      say(...report(done), "Ready. Ask a question below.");
       loadData();
     } catch (error) { say(error.message); }
     finally { event.target.disabled = false; }

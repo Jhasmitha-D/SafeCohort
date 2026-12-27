@@ -1,9 +1,9 @@
 -- Clean, de-identified store. The pipeline writes it; the query API only reads it.
 -- Every column ending in _id holds a stable made-up ID: the same original always gets the same one.
--- Dates are shifted per patient, so only gaps between one patient's dates are meaningful. Ages are computed from the original calendar
--- dates before shifting, because shifting can move an event across a birthday.
--- No birth date is stored, and ages of 90 and over are stored as 90. The gaps between dates can still
--- suggest a higher age, which is one more reason to keep this store private.
+-- Dates are shifted per patient, so only gaps between one patient's dates are meaningful. Ages are
+-- computed from the original dates before shifting, because a shift can cross a birthday.
+-- No birth date is stored, and ages of 90 and over are stored as 90. The gaps between dates can
+-- still suggest a higher age, which is one more reason to keep this store private.
 
 CREATE TABLE patients (
     patient_id    VARCHAR PRIMARY KEY,
@@ -86,8 +86,8 @@ CREATE TABLE input_files (
 -- Changes when the patient data does, so an answered query is only held against the same data.
 CREATE TABLE dataset (dataset_id VARCHAR NOT NULL);
 
--- One row, 'holds' or 'sensitive': whether other reasonable cleaning choices would change the answer to
--- the research question. The other counts are never stored. Empty when that answer can't be released.
+-- One row, 'holds' or 'sensitive': whether other reasonable cleaning choices would change the
+-- answer to the research question. The other counts are never stored. Empty when there is no answer.
 CREATE TABLE answer_check (label VARCHAR NOT NULL);
 
 -- Drug names that neither the known ingredients, the drug code nor the user's own list confirms.

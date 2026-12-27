@@ -1,4 +1,5 @@
 """The shape of a valid query. Anything else is rejected with a clear error."""
+
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
@@ -17,11 +18,10 @@ class Criterion(Strict):
     """Patients with at least one event that passes every filter below."""
 
     type: Literal["diagnosis", "drug", "lab"]
-    code: Text  # SNOMED code, one drug ingredient, or LOINC code
-    name: Text | None = None  # label that a later criterion's `after` can use
-    first: bool = False  # look only at the patient's earliest event with this code
-    after: Text | None = None  # on a later day than the first match of that criterion
-    # The store records 90 and over as 90, so finer limits up there would be wrong.
+    code: Text
+    name: Text | None = None
+    first: bool = False
+    after: Text | None = None
     min_age: int | None = Field(None, ge=0, le=90)
     max_age: int | None = Field(None, ge=0, le=89)
     above: Number | None = None
@@ -33,8 +33,8 @@ class Criterion(Strict):
     def check(self):
         if self.type == "drug":
             self.code = BRANDS.get(self.code.lower(), self.code.lower())
-        lows = [v for v in (self.above, self.at_least) if v is not None]
-        highs = [v for v in (self.below, self.at_most) if v is not None]
+        lows = [value for value in (self.above, self.at_least) if value is not None]
+        highs = [value for value in (self.below, self.at_most) if value is not None]
         if (lows or highs) and self.type != "lab":
             raise ValueError("value limits only work on a lab")
         if lows and highs and max(lows) > min(highs):
@@ -52,21 +52,21 @@ class Query(Strict):
     @model_validator(mode="after")
     def check(self):
         seen = set()
-        for c in self.criteria:
-            if c.after and c.after not in seen:
-                raise ValueError(f"after: no earlier criterion is named {c.after!r}")
-            if c.name in seen:
-                raise ValueError(f"two criteria are named {c.name!r}")
-            if c.name:
-                seen.add(c.name)
+        for criterion in self.criteria:
+            if criterion.after and criterion.after not in seen:
+                raise ValueError(f"after: no earlier criterion is named {criterion.after!r}")
+            if criterion.name in seen:
+                raise ValueError(f"two criteria are named {criterion.name!r}")
+            if criterion.name:
+                seen.add(criterion.name)
         return self
 
     def meaning(self) -> frozenset:
         """Equal for two queries that differ only in labels, order or repeats."""
         named, parts = {}, set()
-        for c in self.criteria:
-            fields = c.model_dump(exclude={"name", "after"})
-            part = (*fields.values(), named.get(c.after))
-            named[c.name or object()] = part
+        for criterion in self.criteria:
+            fields = criterion.model_dump(exclude={"name", "after"})
+            part = (*fields.values(), named.get(criterion.after))
+            named[criterion.name or object()] = part
             parts.add(part)
         return frozenset(parts)
