@@ -25,8 +25,8 @@ DIABETES = {"type": "diagnosis", "code": "44054006"}
 FIRST = {**DIABETES, "first": True}
 QUERIES = [
     ("Attack in 3 steps: everyone with diabetes", [DIABETES]),
-    ("  of those, first recorded by age 49", [{**FIRST, "max_age": 49}]),
-    ("  and from age 51, which leaves only age 50", [{**FIRST, "min_age": 51}]),
+    ("  of those, first recorded by age 40", [{**FIRST, "max_age": 40}]),
+    ("  and from age 42, which leaves only age 41", [{**FIRST, "min_age": 42}]),
     ("Attack: narrow it to diabetes by age 5", [{**DIABETES, "max_age": 5}]),
     ("A code that is rare or doesn't exist", [{"type": "diagnosis", "code": "000"}]),
     ("Attack: ask for the patient IDs too", [{**DIABETES, "show": "patient_id"}]),
