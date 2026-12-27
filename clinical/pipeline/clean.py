@@ -1,0 +1,254 @@
+"""Apply the cleaning rules and write the de-identified tables.
+
+Each file goes through the same steps:
+1. Stage: parse dates, tidy codes and find the first rule each row breaks.
+2. Reject: log broken rows and exact repeats with a reason.
+3. Write: copy the good rows out with made-up IDs, shifted dates and ages.
+"""
+
+from .drugs import generic_name
+from .privacy import made_up_id, shift_days
+from .units import CONVERSIONS, MISLABELLED, PLAUSIBLE, STANDARD_UNITS, UNIT_ALIASES
+
+MAX_TEXT = 200
+MAX_AGE = 90
+
+REASONS = {
+    "blank_field": "a required field is blank",
+    "unknown_patient": "the patient is not in patients.csv, or their row was rejected",
+    "impossible_date": "the date can't be read or doesn't exist",
+    "before_birth": "the date is before the patient was born",
+    "future_date": "the date is in the future",
+    "not_a_number": "a numeric result isn't a number",
+    "wrong_unit": "the unit doesn't fit this test and can't be converted",
+    "implausible_value": "the value is outside the believable range for this test",
+    "repeated_row": "an identical record is already kept",
+}
+
+MACROS = """
+CREATE TEMP MACRO to_day(text) AS CASE
+    WHEN regexp_full_match(trim(text), '\\d{4}-\\d{2}-\\d{2}([T ].*)?')
+    THEN try_cast(left(trim(text), 10) AS DATE) END;
+-- Whole years, counted on the calendar dates as written.
+CREATE TEMP MACRO age_on(birth, day) AS
+    year(day) - year(birth) - CASE WHEN strftime(day, '%m%d') < strftime(birth, '%m%d') THEN 1 ELSE 0 END;
+"""
+
+
+def clean_all(con, key):
+    con.execute(MACROS)
+    _patients(con, key)
+    _events(con, "conditions", "START")
+    _events(con, "medications", "START")
+    _observations(con)
+
+
+def _count(con, name, rule, action, query):
+    rows = con.execute(query).fetchone()[0]
+    if rows:
+        con.execute("INSERT INTO rule_counts VALUES (?, ?, ?, ?)", [f"{name}.csv", rule, action, rows])
+
+
+def _reject(con, name):
+    """Log every staged row that broke a rule, and count rows per rule."""
+    con.execute("CREATE OR REPLACE TEMP TABLE reasons (rule VARCHAR, reason VARCHAR)")
+    con.executemany("INSERT INTO reasons VALUES (?, ?)", list(REASONS.items()))
+    con.execute(
+        f"""INSERT INTO rejected_rows
+            SELECT '{name}.csv', rn, rule, reason FROM staged_{name} JOIN reasons USING (rule)
+            ORDER BY rn"""
+    )
+    con.execute(
+        """INSERT INTO rule_counts
+           SELECT source_file, rule, 'removed', count(*) FROM rejected_rows
+           WHERE source_file = ? GROUP BY ALL ORDER BY rule""",
+        [f"{name}.csv"],
+    )
+
+
+def _patients(con, key):
+    con.execute(
+        """CREATE TEMP TABLE staged_patients AS
+           SELECT rn, patient, birth, death, gender,
+                  CASE WHEN patient IS NULL OR BIRTHDATE IS NULL THEN 'blank_field'
+                       WHEN birth IS NULL THEN 'impossible_date'
+                       WHEN birth > current_date THEN 'future_date'
+                       WHEN row_number() OVER (PARTITION BY patient ORDER BY birth IS NULL, rn) > 1
+                       THEN 'repeated_row' END AS rule
+           FROM (SELECT *, nullif(lower(trim(Id)), '') AS patient, to_day(BIRTHDATE) AS birth,
+                        CASE WHEN upper(GENDER) IN ('F', 'M') THEN upper(GENDER) END AS gender,
+                        to_day(DEATHDATE) AS death
+                 FROM raw_patients)"""
+    )
+    _reject(con, "patients")
+
+    # The only link between real and made-up IDs. It is a temp table, so it is never saved.
+    con.execute(
+        "CREATE TEMP TABLE people (patient VARCHAR, patient_id VARCHAR, shift INTEGER, birth DATE, death DATE)"
+    )
+    rows = con.execute("SELECT patient, birth, death FROM staged_patients WHERE rule IS NULL").fetchall()
+    if rows:
+        con.executemany(
+            "INSERT INTO people VALUES (?, ?, ?, ?, ?)",
+            [(p, made_up_id(key, p), shift_days(key, p), birth, death) for p, birth, death in rows],
+        )
+    # Ordered by made-up ID, so the row order doesn't mirror patients.csv.
+    con.execute(
+        """INSERT INTO patients SELECT patient_id, gender
+           FROM people JOIN staged_patients USING (patient) WHERE rule IS NULL ORDER BY patient_id"""
+    )
+
+
+def _date_rules(date_column):
+    """The checks every dated record shares. The first one that matches is the reason logged."""
+    return f"""
+        WHEN PATIENT IS NULL OR CODE IS NULL OR {date_column} IS NULL THEN 'blank_field'
+        WHEN patient_id IS NULL THEN 'unknown_patient'
+        WHEN day IS NULL THEN 'impossible_date'
+        WHEN day < birth THEN 'before_birth'
+        WHEN day > current_date THEN 'future_date'"""
+
+
+def _events(con, name, date_column):
+    """Conditions and medications: a code with a start and an optional stop."""
+    con.execute(
+        f"""CREATE TEMP TABLE staged_{name} AS
+            WITH parsed AS (
+                SELECT r.*, p.*, to_day(START) AS day, to_day(STOP) AS stop_day
+                FROM raw_{name} r LEFT JOIN people p ON lower(trim(r.PATIENT)) = p.patient
+            ), checked AS (
+                SELECT *, CASE {_date_rules(date_column)} END AS broken FROM parsed
+            )
+            SELECT * EXCLUDE broken, coalesce(broken, CASE WHEN row_number() OVER (
+                PARTITION BY broken, patient_id, CODE, START, STOP ORDER BY rn) > 1
+                THEN 'repeated_row' END) AS rule
+            FROM checked"""
+    )
+    _reject(con, name)
+    good = f"FROM staged_{name} WHERE rule IS NULL"
+    _count(con, name, "timestamp_to_date", "changed", f"SELECT count(*) {good} AND length(START) > 10")
+    _count(con, name, "stop_date_unusable", "changed",
+           f"SELECT count(*) {good} AND STOP IS NOT NULL AND (stop_day IS NULL OR stop_day < day)")
+    _count(con, name, "stop_date_blank", "flagged", f"SELECT count(*) {good} AND STOP IS NULL")
+    _count(con, name, "after_death", "flagged", f"SELECT count(*) {good} AND day > death")
+
+    generic = ""
+    if name == "medications":
+        _drug_names(con)
+        generic = "generic_name,"
+    con.execute(
+        f"""INSERT INTO {name}
+            SELECT patient_id, trim(CODE), DESCRIPTION, {generic} day - shift,
+                   CASE WHEN stop_day >= day THEN stop_day - shift END,
+                   least(age_on(birth, day), {MAX_AGE})
+            FROM staged_{name} {"JOIN drug_names USING (DESCRIPTION)" if generic else ""}
+            WHERE rule IS NULL ORDER BY patient_id, day"""
+    )
+
+
+def _drug_names(con):
+    # A blank description can't name a drug, so fall back to another row with the same code.
+    con.execute(
+        """UPDATE staged_medications s SET DESCRIPTION = coalesce(
+               (SELECT min(DESCRIPTION) FROM raw_medications r WHERE r.CODE = s.CODE), 'unknown')
+           WHERE DESCRIPTION IS NULL"""
+    )
+    con.execute("CREATE TEMP TABLE drug_names (DESCRIPTION VARCHAR, generic_name VARCHAR)")
+    found = con.execute("SELECT DISTINCT DESCRIPTION FROM staged_medications").fetchall()
+    if found:
+        con.executemany("INSERT INTO drug_names VALUES (?, ?)", [(d, generic_name(d)) for (d,) in found])
+    _count(con, "medications", "generic_name", "changed",
+           """SELECT count(*) FROM staged_medications JOIN drug_names USING (DESCRIPTION)
+              WHERE rule IS NULL AND DESCRIPTION <> generic_name""")
+
+
+def _unit_tables(con):
+    con.execute(
+        """CREATE TEMP TABLE unit_alias (written VARCHAR, unit VARCHAR);
+           CREATE TEMP TABLE standard (code VARCHAR, standard_unit VARCHAR);
+           CREATE TEMP TABLE conversion (code VARCHAR, unit VARCHAR, factor DOUBLE, plus DOUBLE);
+           CREATE TEMP TABLE plausible (code VARCHAR, low DOUBLE, high DOUBLE);
+           CREATE TEMP TABLE mislabelled (code VARCHAR, above DOUBLE, factor DOUBLE)"""
+    )
+    con.executemany("INSERT INTO unit_alias VALUES (?, ?)", list(UNIT_ALIASES.items()))
+    con.executemany("INSERT INTO standard VALUES (?, ?)", list(STANDARD_UNITS.items()))
+    con.executemany("INSERT INTO conversion VALUES (?, ?, ?, ?)",
+                    [(*test, *change) for test, change in CONVERSIONS.items()])
+    con.executemany("INSERT INTO plausible VALUES (?, ?, ?)",
+                    [(code, *limits) for code, limits in PLAUSIBLE.items()])
+    con.executemany("INSERT INTO mislabelled VALUES (?, ?, ?)", MISLABELLED)
+
+
+def _observations(con):
+    _unit_tables(con)
+    con.execute(
+        """CREATE TEMP TABLE readings AS
+           SELECT r.* EXCLUDE (CODE, VALUE), trim(CODE) AS CODE, trim(VALUE) AS VALUE,
+                  CASE WHEN a.written IS NULL THEN trim(UNITS) ELSE a.unit END AS unit,
+                  lower(TYPE) = 'numeric' AS is_number
+           FROM raw_observations r LEFT JOIN unit_alias a ON trim(r.UNITS) = a.written"""
+    )
+    # Tests without a fixed standard unit use the one seen most often.
+    con.execute(
+        """INSERT INTO standard
+           SELECT CODE, unit FROM readings
+           WHERE is_number AND unit IS NOT NULL AND CODE NOT IN (SELECT code FROM standard)
+           GROUP BY CODE, unit
+           QUALIFY row_number() OVER (PARTITION BY CODE ORDER BY count(*) DESC, unit) = 1"""
+    )
+    con.execute(
+        f"""CREATE TEMP TABLE staged_observations AS
+            WITH parsed AS (
+                SELECT r.*, p.*, standard_unit, m.factor AS fix, plausible.low, plausible.high,
+                       to_day(DATE) AS day,
+                       CASE WHEN is_number AND isfinite(try_cast(VALUE AS DOUBLE))
+                            THEN try_cast(VALUE AS DOUBLE) END AS number,
+                       CASE WHEN r.unit = standard_unit THEN 1 ELSE v.factor END AS factor,
+                       CASE WHEN r.unit = standard_unit THEN 0 ELSE v.plus END AS plus
+                FROM readings r
+                LEFT JOIN people p ON lower(trim(r.PATIENT)) = p.patient
+                LEFT JOIN standard ON standard.code = r.CODE
+                LEFT JOIN conversion v ON v.code = r.CODE AND v.unit = r.unit
+                LEFT JOIN plausible ON plausible.code = r.CODE
+                LEFT JOIN mislabelled m ON m.code = r.CODE AND r.unit = standard_unit
+                     AND try_cast(r.VALUE AS DOUBLE) > m.above
+            ), converted AS (
+                SELECT *, round(number * coalesce(fix, factor) + plus, 4) AS value_num FROM parsed
+            ), checked AS (
+                SELECT *, CASE {_date_rules("DATE")}
+                    WHEN VALUE IS NULL OR VALUE = '' THEN 'blank_field'
+                    WHEN is_number AND number IS NULL THEN 'not_a_number'
+                    WHEN is_number AND factor IS NULL THEN 'wrong_unit'
+                    WHEN value_num NOT BETWEEN low AND high THEN 'implausible_value'
+                    END AS broken
+                FROM converted
+            )
+            SELECT * EXCLUDE broken, coalesce(broken, CASE WHEN row_number() OVER (
+                PARTITION BY broken, patient_id, CODE, DATE, VALUE, unit ORDER BY rn) > 1
+                THEN 'repeated_row' END) AS rule
+            FROM checked"""
+    )
+    _reject(con, "observations")
+    good = "FROM staged_observations WHERE rule IS NULL"
+    for rule, action, test in [
+        ("timestamp_to_date", "changed", "length(DATE) > 10"),
+        ("unit_renamed", "changed", "is_number AND trim(UNITS) <> standard_unit AND factor = 1"),
+        ("unit_converted", "changed", "is_number AND factor <> 1"),
+        ("unit_mislabelled", "changed", "is_number AND fix IS NOT NULL"),
+        ("long_text_removed", "changed", f"NOT is_number AND length(VALUE) > {MAX_TEXT}"),
+        ("after_death", "flagged", "day > death"),
+    ]:
+        _count(con, "observations", rule, action, f"SELECT count(*) {good} AND {test}")
+    _count(con, "observations", "conflicting_results", "flagged",
+           f"""SELECT coalesce(sum(n), 0) FROM (SELECT count(*) AS n {good} AND is_number
+               GROUP BY patient_id, CODE, DATE HAVING count(DISTINCT value_num) > 1)""")
+
+    # Long text is ECG images and waveforms. They can't be counted on, and an ECG can identify someone.
+    con.execute(
+        f"""INSERT INTO observations
+            SELECT patient_id, CODE, DESCRIPTION, day - shift, value_num,
+                   CASE WHEN NOT is_number AND length(VALUE) <= {MAX_TEXT} THEN VALUE END,
+                   CASE WHEN is_number THEN standard_unit END,
+                   least(age_on(birth, day), {MAX_AGE})
+            {good} ORDER BY CODE, patient_id, day"""
+    )
