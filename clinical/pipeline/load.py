@@ -4,7 +4,7 @@ import csv
 from pathlib import Path
 
 COLUMNS = {
-    "patients": ["Id", "BIRTHDATE", "GENDER"],
+    "patients": ["Id", "BIRTHDATE", "DEATHDATE", "GENDER"],
     "conditions": ["START", "STOP", "PATIENT", "CODE", "DESCRIPTION"],
     "medications": ["START", "STOP", "PATIENT", "CODE", "DESCRIPTION"],
     "observations": ["DATE", "PATIENT", "CODE", "DESCRIPTION", "VALUE", "UNITS", "TYPE"],
