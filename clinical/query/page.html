@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SafeCohort</title>
+<style>
+  :root { --ink: #16302b; --soft: #5a6f6a; --line: #d3deda; --accent: #0b6e5b; --stop: #a63a1e; }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; padding: 32px 20px 64px; max-width: 960px; color: var(--ink);
+         background: #f7faf9; font: 16px/1.5 system-ui, sans-serif; }
+  h1 { margin: 0; font-size: 28px; } h2 { margin: 40px 0 12px; font-size: 20px; }
+  p { margin: 4px 0 16px; color: var(--soft); }
+  .query { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .query > * { min-width: 0; }
+  .presets { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  button { font: inherit; padding: 8px 14px; border: 1px solid var(--line); border-radius: 6px;
+           background: #fff; color: var(--ink); cursor: pointer; }
+  button.main { background: var(--accent); border-color: var(--accent); color: #fff; margin-top: 8px; }
+  button:focus-visible, textarea:focus-visible { outline: 3px solid #7cc4b4; }
+  textarea { width: 100%; height: 230px; padding: 12px; border: 1px solid var(--line);
+             border-radius: 6px; font: 14px/1.5 ui-monospace, monospace; }
+  #answer { display: flex; flex-direction: column; justify-content: center; padding: 24px;
+            border: 1px solid var(--line); border-radius: 6px; background: #fff; overflow-wrap: anywhere; }
+  #answer strong { font-size: 56px; line-height: 1.1; color: var(--accent); }
+  #answer.stop strong { font-size: 24px; color: var(--stop); }
+  .scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; background: #fff; }
+  th, td { padding: 8px 12px; text-align: left; border: 1px solid var(--line); }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  @media (max-width: 680px) { .query { grid-template-columns: 1fr; } }
+</style>
+<h1>SafeCohort</h1>
+<p>Count patients without revealing anyone. Counts under 10 are refused, and so are queries that
+  could be combined with an earlier one to single someone out.</p>
+
+<h2>Ask for a count</h2>
+<div class="presets" id="presets"></div>
+<div class="query">
+  <div>
+    <label for="query">Query</label>
+    <textarea id="query" spellcheck="false"></textarea>
+    <button class="main" id="ask">Count patients</button>
+  </div>
+  <div id="answer" aria-live="polite">Pick an example or write a query.</div>
+</div>
+
+<h2>Privacy risk</h2>
+<p>Patients who would be the only match for someone who knows these details. Diagnosis histories
+  stay distinctive even without names, so the store is private and only counts come out.</p>
+<div class="scroll"><table id="risk"></table></div>
+
+<h2>Data quality</h2>
+<p>Rows touched by each cleaning rule. Flagged rows are kept as they are.</p>
+<div class="scroll"><table id="rules"></table></div>
+
+<script>
+const diabetes = { type: "diagnosis", code: "44054006" };
+const examples = {
+  "Research question": [
+    { name: "started metformin", type: "drug", code: "metformin", first: true, min_age: 18 },
+    diabetes,
+    { type: "lab", code: "4548-4", above: 5.7, after: "started metformin" }],
+  "Everyone with diabetes": [diabetes],
+  "Too few patients": [{ ...diabetes, max_age: 1 }],
+  "Ask for patient IDs": [{ ...diabetes, show: "patient_id" }],
+  "Limits that contradict": [{ type: "lab", code: "4548-4", above: 9, below: 5 }],
+};
+const $ = (id) => document.getElementById(id);
+
+function answer(title, note, stopped) {
+  $("answer").className = stopped ? "stop" : "";
+  $("answer").replaceChildren(
+    Object.assign(document.createElement("strong"), { textContent: title }),
+    Object.assign(document.createElement("span"), { textContent: note }));
+}
+
+async function ask() {
+  let query;
+  try { query = JSON.parse($("query").value); }
+  catch (error) { return answer("That isn't valid JSON", error.message, true); }
+  try {
+    const reply = await fetch("count", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(query) });
+    const body = await reply.json();
+    if (reply.ok) answer(body.count.toLocaleString(), "patients");
+    else if (reply.status === 403) answer("Refused", body.detail.replace("Refused: ", ""), true);
+    else answer("Invalid query", body.detail.map((d) => `${d.loc.slice(1).join(" ")}: ${d.msg}`).join(". "), true);
+  } catch { answer("No answer from the server", "Check that it is still running.", true); }
+}
+
+function fill(id, heads, rows) {
+  const make = (tag, text) => Object.assign(document.createElement(tag), {
+    textContent: typeof text === "number" ? text.toLocaleString() : text,
+    className: typeof text === "number" || ["Rows", "Patients", "Singled out"].includes(text) ? "n" : "" });
+  const line = (tag, cells) => {
+    const tr = document.createElement("tr");
+    tr.append(...cells.map((cell) => make(tag, cell)));
+    return tr;
+  };
+  $(id).replaceChildren(line("th", heads), ...rows.map((row) => line("td", row)));
+}
+
+for (const [name, criteria] of Object.entries(examples)) {
+  const button = Object.assign(document.createElement("button"), { textContent: name });
+  button.onclick = () => { $("query").value = JSON.stringify({ criteria }, null, 2); ask(); };
+  $("presets").append(button);
+}
+$("query").value = JSON.stringify({ criteria: examples["Research question"] }, null, 2);
+$("ask").onclick = ask;
+fetch("quality").then((reply) => reply.json()).then(({ rules, risk }) => {
+  fill("risk", ["Data", "Someone knows", "Patients", "Singled out"], risk);
+  fill("rules", ["File", "Rule", "What happened", "Rows"],
+    rules.map(([file, rule, action, rows]) => [file, rule.replaceAll("_", " "), action, rows]));
+});
+</script>
+</html>
