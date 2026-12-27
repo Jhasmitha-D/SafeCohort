@@ -39,6 +39,8 @@ The design, its limits and the AI log are in [WRITEUP.md](WRITEUP.md).
 The live demo never uses the real data, so its counts (120 for the research question) differ from the
 real answer of 66. `python -m clinical.live` listens on the port in the `PORT` variable, or 8000.
 
+While either server runs, `/status` shows whether each part works. Browsers get a page, scripts get JSON.
+
 ## Cleaning rules
 
 | Case | What we do | Why |
