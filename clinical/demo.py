@@ -96,6 +96,7 @@ def main():
                 show(what, refusal)
             except ValidationError as error:
                 show(what, f"Invalid query: {error.errors()[0]['msg']}")
+        counter.close()  # Windows can't delete a file that is still open
 
 
 if __name__ == "__main__":

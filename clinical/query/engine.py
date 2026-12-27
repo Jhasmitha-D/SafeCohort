@@ -88,6 +88,9 @@ class PrivateCounter:
                 old = Query.model_validate_json(line)
                 self._answered[old.meaning()] = self._patients(old)
 
+    def close(self):
+        self._db.close()
+
     def _patients(self, query: Query) -> set:
         return {row[0] for row in self._db.execute(*query_sql(query)).fetchall()}
 

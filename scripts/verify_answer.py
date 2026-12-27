@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 def rows(folder, name):
-    with open(Path(folder) / name, newline="") as f:
+    with open(Path(folder) / name, newline="", encoding="utf-8") as f:
         yield from csv.DictReader(f)
 
 

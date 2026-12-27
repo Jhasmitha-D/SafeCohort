@@ -26,7 +26,7 @@ def main():
 
     try:
         summary = build(args.data, args.out, args.key)
-    except (InputError, LeakError, ValueError, duckdb.Error) as error:
+    except (InputError, LeakError, ValueError, OSError, duckdb.Error) as error:
         sys.exit(f"Stopped, nothing was written: {error}")
 
     print("Rows kept")
