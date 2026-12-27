@@ -1,8 +1,10 @@
-"""python -m clinical.demo   Send bad inputs and attacks at the platform, and show each response.
+"""python -m clinical.demo [DATA]   Add bad rows to the dataset, then show the answer and each response.
 
-Everything runs on made-up patients in a temporary folder, so it needs no data.
+The bad rows are made from a row of the dataset itself and live in a temporary folder. The dataset
+isn't changed. Without DATA, the generated sample is used.
 """
 
+import argparse
 import csv
 import tempfile
 from pathlib import Path
@@ -10,94 +12,119 @@ from pathlib import Path
 import duckdb
 from pydantic import ValidationError
 
-from .pipeline.sources import TABLES
-from .pipeline.privacy import LeakError
+from .pipeline.lines import read_lines
 from .pipeline.run import build
-from .query.engine import PrivateCounter, Refused
+from .pipeline.sources import TABLES, find_sources
+from .query.engine import QUESTION, PrivateCounter, Refused, UnknownTerm
 from .query.model import Query
+from .sample import write_sample
 
-METFORMIN = "24 HR Metformin hydrochloride 500 MG Extended Release Oral Tablet"
-
-
-def patient(number):
-    return f"00000000-0000-0000-0000-{number:012d}"
-
-
-def lab(who, value="6.5", unit="%", date="2015-06-01T09:00:00Z"):
-    return [date, who, "4548-4", "Hemoglobin A1c", value, unit, "numeric"]
-
-
-def write_folder(folder, observations):
-    """Forty patients with diabetes on metformin. Patient 0 is the only one aged 90 or over."""
-    people = [patient(n) for n in range(40)]
-    tables = {
-        "patients": [[p, "1920-01-01" if p == people[0] else "1970-01-01", "", "F"] for p in people],
-        "conditions": [["2014-01-01", "", p, "44054006", "Diabetes"] for p in people],
-        "medications": [["2015-01-01T09:00:00Z", "", p, "860975", METFORMIN] for p in people],
-        "observations": [lab(p) for p in people] + observations,
-    }
-    folder.mkdir()
-    for name, rows in tables.items():
-        with open(folder / f"{name}.csv", "w", newline="") as f:
-            csv.writer(f).writerows([TABLES[name], *rows])
-
-
-BAD_ROWS = [
-    ("HbA1c in mg/dL, a unit it never has", lab(patient(1), "120", "mg/dL")),
-    ("HbA1c of 48 labelled %, really mmol/mol", lab(patient(1), "48")),
-    ("A test on 30 February", lab(patient(1), date="2015-02-30T09:00:00Z")),
-    ("A test before the patient was born", lab(patient(1), date="1950-01-01T09:00:00Z")),
-    ("A patient nobody has heard of", lab(patient(999))),
-    ("A blank result", lab(patient(1), "")),
-    ("The same result sent twice", lab(patient(1))),
-    ("HbA1c in mmol/mol, correctly labelled", lab(patient(1), "48", "mmol/mol", "2016-01-01T09:00:00Z")),
-]
-
+HBA1C = "4548-4"
 DIABETES = {"type": "diagnosis", "code": "44054006"}
+FIRST = {**DIABETES, "first": True}
 QUERIES = [
     ("Everyone with diabetes", [DIABETES]),
-    ("Only those aged 90 or over (one patient)", [{**DIABETES, "min_age": 90}]),
-    ("Everyone under 90, to subtract from the first", [{**DIABETES, "max_age": 89}]),
-    ("A rare condition nobody has", [{"type": "diagnosis", "code": "000"}]),
+    ("  of those, first recorded by age 49", [{**FIRST, "max_age": 49}]),
+    ("  and from age 51, which leaves only age 50", [{**FIRST, "min_age": 51}]),
+    ("Diabetes at 5 or younger", [{**DIABETES, "max_age": 5}]),
+    ("A code that is rare or doesn't exist", [{"type": "diagnosis", "code": "000"}]),
     ("A request for the patient list", [{**DIABETES, "show": "patient_id"}]),
 ]
 
 
+def high_hba1c(data, temp):
+    """One HbA1c row above 5.7% from the dataset. A second high result that day can't change the answer."""
+    for source in find_sources([data], temp)[0]:
+        if "VALUE" in source.header:
+            lines = (line.decode() for line, _ in read_lines(source.path))
+            next(lines)
+            for cells in csv.reader(lines, delimiter=source.delimiter):
+                row = dict(zip(source.header, cells))
+                if row.get("CODE") == HBA1C and row["UNITS"] == "%" and 5.7 < float(row["VALUE"] or 0) < 20:
+                    return row
+    raise SystemExit("The demo needs a dataset with an HbA1c result above 5.7%")
+
+
+def bad_rows(row):
+    """(file, what is wrong, line, the rule that keeps the row or None when it should be rejected)"""
+    day, who = row["DATE"][:10], row["PATIENT"]
+
+    def lab(**changes):
+        changed = {**row, "DATE": f"{day}T23:59:59Z", **changes}
+        return ",".join(changed[column] for column in TABLES["observations"]).encode()
+
+    note = {"CODE": "note-1", "DESCRIPTION": "Note", "UNITS": "", "TYPE": "text"}
+    labs, diagnoses = "test lab results.csv", "test conditions.csv"
+    return [
+        (labs, "HbA1c in mg/dL, a unit it never has", lab(VALUE="120", UNITS="mg/dL"), None),
+        (labs, "HbA1c of 48 labelled %, really mmol/mol", lab(VALUE="48"), None),
+        (labs, "HbA1c in mmol/mol, correctly labelled", lab(VALUE="48", UNITS="mmol/mol"), "unit_converted"),
+        (labs, "A number with its type left blank", lab(VALUE="6.6", TYPE=""), "type_corrected"),
+        (labs, "A test on 30 February", lab(DATE="2015-02-30"), None),
+        (labs, "03/04/2015, in either order", lab(DATE="03/04/2015"), None),
+        (labs, "A test before the patient was born", lab(DATE="1800-01-01"), None),
+        (labs, "A patient nobody has heard of", lab(PATIENT="nobody"), None),
+        (labs, "A blank result", lab(VALUE=""), None),
+        (labs, "The same result sent twice", lab(DATE=row["DATE"]), None),
+        (labs, "A patient ID typed into a note", lab(VALUE=f"see {who}", **note), "identifying_value"),
+        (labs, "A cell too many", lab() + b",extra", None),
+        (diagnoses, "A quote that is never closed", f'{day},,{who},test-1,"Cough'.encode(), "stray_quote"),
+        (diagnoses, "A letter in an old encoding", f"{day},,{who},test-2,M\xe9ni\xe8re".encode("latin-1"),
+         "odd_character"),
+    ]
+
+
 def show(what, response):
-    print(f"  {what:<48}{response}")
+    print(f"  {what:<46}{response}")
 
 
-def main():
-    with tempfile.TemporaryDirectory() as temp:
+def main(data=None):
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:  # Windows keeps files open
         temp = Path(temp)
-        write_folder(temp / "data", [row for _, row in BAD_ROWS])
-        build(temp / "data", temp / "store.duckdb", temp / "key")
+        if not data:
+            data = temp / "sample"
+            write_sample(data)
+        (temp / "unzipped").mkdir()
+        rows = bad_rows(high_hba1c(data, temp / "unzipped"))
+        extra = temp / "extra"
+        extra.mkdir()
+        numbers = []
+        for file, table in [("test lab results.csv", "observations"), ("test conditions.csv", "conditions")]:
+            lines = [line for name, _, line, _ in rows if name == file]
+            (extra / file).write_bytes(b"\n".join([",".join(TABLES[table]).encode(), *lines]) + b"\n")
+            numbers += range(1, len(lines) + 1)
+        summary = build([data, extra], temp / "store.duckdb", temp / "key")
 
-        print("Bad rows")
+        counter = PrivateCounter(temp / "store.duckdb")
+        print("Adults with type 2 diabetes and an HbA1c above 5.7% after starting metformin")
+        print(f"  {counter.count(Query.model_validate_json(QUESTION.read_text()))}, "
+              f"with {len(rows)} bad rows added to {sum(file[1] for file in summary['files']) - len(rows):,}")
+        print(f"  Warning: {summary['lost_from_answer']} rejected rows could have changed this answer")
+
+        print("\nBad rows")
         with duckdb.connect(str(temp / "store.duckdb"), read_only=True) as con:
-            log = dict(con.execute("SELECT row_number, rule || ': ' || reason FROM rejected_rows").fetchall())
-            converted = con.execute("SELECT max(value_num) FROM observations").fetchone()[0]
-        for number, (what, _) in enumerate(BAD_ROWS, start=41):
-            show(what, f"rejected, {log[number]}" if number in log else f"kept, converted to {converted}%")
-
-        print("\nA real patient ID hidden in a result")
-        write_folder(temp / "leaky", [["2015-06-01", patient(1), "1", "Note", patient(2), "", "text"]])
-        try:
-            build(temp / "leaky", temp / "leaky.duckdb", temp / "key")
-        except LeakError as error:
-            show("The whole run", f"stopped, {error}")
+            log = {(file, number): f"{rule}: {reason}" for file, number, rule, reason in
+                   con.execute("SELECT * FROM rejected_rows WHERE source_file LIKE 'test %'").fetchall()}
+            changed = dict(con.execute(
+                "SELECT rule, sum(row_count) FROM rule_counts WHERE action = 'changed' GROUP BY rule").fetchall())
+        for (file, what, _, rule), number in zip(rows, numbers):
+            if (file, number) in log:
+                show(what, f"rejected, {log[file, number]}")
+            else:
+                show(what, f"kept, {rule} ({changed.get(rule, 0)} row)")
 
         print("\nQueries")
-        counter = PrivateCounter(temp / "store.duckdb")
         for what, criteria in QUERIES:
             try:
                 show(what, counter.count(Query.model_validate({"criteria": criteria})))
-            except Refused as refusal:
+            except (Refused, UnknownTerm) as refusal:
                 show(what, refusal)
             except ValidationError as error:
                 show(what, f"Invalid query: {error.errors()[0]['msg']}")
-        counter.close()  # Windows can't delete a file that is still open
+        counter.close()
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(prog="python -m clinical.demo")
+    parser.add_argument("data", nargs="?", help="the dataset: a folder, a zip or a CSV file")
+    main(parser.parse_args().data)
