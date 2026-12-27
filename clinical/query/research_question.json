@@ -1,0 +1,7 @@
+{
+  "criteria": [
+    {"name": "started metformin", "type": "drug", "code": "metformin", "first": true, "min_age": 18},
+    {"type": "diagnosis", "code": "44054006"},
+    {"type": "lab", "code": "4548-4", "above": 5.7, "after": "started metformin"}
+  ]
+}
