@@ -10,40 +10,50 @@ from fastapi.testclient import TestClient
 
 from clinical.query import engine
 from clinical.query.api import create_app
-from clinical.query.engine import REFUSAL
+from clinical.query.engine import REFUSAL, UNKNOWN, PrivateCounter
+from clinical.query.model import Query
 
 ROOT = Path(engine.__file__).parents[1]
 QUESTION = json.loads((ROOT / "query/research_question.json").read_text())
 DAY0 = date(2000, 1, 1)
 
 
-class Store:
-    """A made-up store. Days are counted from DAY0."""
+def event(patient_id, code, description, **others):
+    return {"patient_id": patient_id, "code": code, "description": description, **others}
 
-    def __init__(self, folder):
+
+class Store:
+    """A generated store. Days are counted from DAY0. By default nobody fits the research question."""
+
+    def __init__(self, folder, dataset="d1"):
+        self.dataset = dataset
         self.path = str(folder / "store.duckdb")
         self.rows = {"patients": [], "conditions": [], "medications": [], "observations": []}
 
-    def patient(self, drugs=((0, 40),), labs=((1, 6.0),), diabetes=True):
+    def patient(self, drugs=((0, 40),), labs=((1, 5.0),), diabetes=True, age=40):
         pid = f"p{len(self.rows['patients'])}"
-        self.rows["patients"].append((pid, "F"))
+        self.rows["patients"].append({"patient_id": pid, "gender": "F"})
         if diabetes:
-            self.rows["conditions"].append((pid, "44054006", "Diabetes", DAY0, None, 40))
+            self.rows["conditions"].append(event(pid, "44054006", "Diabetes", start_date=DAY0, age_at_start=age))
         for day, age in drugs:
             self.rows["medications"].append(
-                (pid, "1", "Metformin", "metformin", DAY0 + timedelta(day), None, age))
+                event(pid, "1", "Metformin", generic_name="metformin", start_date=DAY0 + timedelta(day),
+                      age_at_start=age))
         for day, value in labs:
             self.rows["observations"].append(
-                (pid, "4548-4", "HbA1c", DAY0 + timedelta(day), value, None, "%", 40))
+                event(pid, "4548-4", "HbA1c", obs_date=DAY0 + timedelta(day), value_num=value, unit="%",
+                      age_at_obs=40))
 
     def client(self):
         if not Path(self.path).exists():
             with duckdb.connect(self.path) as db:
                 db.execute((ROOT / "schema.sql").read_text())
+                db.execute("INSERT INTO dataset VALUES (?)", [self.dataset])
                 for table, rows in self.rows.items():
                     if rows:
-                        db.executemany(
-                            f"INSERT INTO {table} VALUES ({','.join('?' * len(rows[0]))})", rows)
+                        marks = ", ".join("?" * len(rows[0]))
+                        db.executemany(f"INSERT INTO {table} ({', '.join(rows[0])}) VALUES ({marks})",
+                                       [list(row.values()) for row in rows])
         return TestClient(create_app(self.path))
 
 
@@ -62,25 +72,27 @@ def assert_refused(response):
 
 DIABETES = {"type": "diagnosis", "code": "44054006"}
 METFORMIN = {"type": "drug", "code": "metformin"}
+HIGH = ((1, 6.0),)
 
 
 @pytest.mark.parametrize("extra, counted", [
-    ({}, True),
+    ({"labs": HIGH}, True),
     ({"labs": [(0, 9.0)]}, False),                 # same day as the first metformin
     ({"labs": [(1, 5.7)]}, False),                 # exactly 5.7
     ({"labs": [(1, 5.71)]}, True),
     ({"labs": [(1, None)]}, False),                # text result
     ({"labs": [(-5, 9.0), (3, 5.0)]}, False),      # high only before metformin
     ({"labs": []}, False),
-    ({"drugs": [(0, 18)]}, True),
-    ({"drugs": [(0, 17)]}, False),
+    ({"drugs": [(0, 18)], "labs": HIGH}, True),
+    ({"drugs": [(0, 17)], "labs": HIGH}, False),
     ({"drugs": [(0, 17), (400, 18)], "labs": [(500, 9.0)]}, False),  # adult only later
     ({"drugs": [(9, 40), (0, 40)], "labs": [(5, 9.0)]}, True),       # rows out of order
-    ({"drugs": []}, False),
-    ({"diabetes": False}, False),
+    ({"drugs": [], "labs": HIGH}, False),
+    ({"diabetes": False, "labs": HIGH}, False),
 ])
 def test_research_question(store, extra, counted):
     for _ in range(10):
+        store.patient(labs=HIGH)
         store.patient()
     store.patient(**extra)
     response = store.client().post("/count", json=QUESTION)
@@ -99,11 +111,35 @@ def test_matches_a_plain_python_count(store):
     assert store.client().post("/count", json=QUESTION).json() == {"count": expected}
 
 
+def assert_unknown(response):
+    assert (response.status_code, response.json()) == (404, {"detail": UNKNOWN})
+
+
 @pytest.mark.parametrize("size", [0, 1, 9])
-def test_small_counts_get_one_identical_refusal(store, size):
+def test_a_rare_code_looks_the_same_as_one_that_does_not_exist(store, size):
     for _ in range(size):
         store.patient()
-    assert_refused(ask(store.client(), DIABETES))
+    client = store.client()
+    assert_unknown(ask(client, DIABETES))
+    assert client.get("/terms").json() == []
+
+
+@pytest.mark.parametrize("size", [0, 1, 9])
+def test_small_counts_get_one_identical_refusal(store, size):
+    for _ in range(20):
+        store.patient()
+    for _ in range(size):
+        store.patient(age=70)
+    assert_refused(ask(store.client(), {**DIABETES, "min_age": 60}))
+
+
+def test_names_can_be_searched(store):
+    for _ in range(10):
+        store.patient()
+    assert store.client().get("/terms").json() == [
+        {"type": "diagnosis", "code": "44054006", "name": "Diabetes", "unit": None},
+        {"type": "drug", "code": "metformin", "name": "metformin", "unit": None},
+        {"type": "lab", "code": "4548-4", "name": "HbA1c", "unit": "%"}]
 
 
 def test_ten_is_answered(store):
@@ -120,6 +156,8 @@ def test_overlap_guard(store, gap, allowed, wide_first):
         store.patient()
     for _ in range(gap):
         store.patient(drugs=[])
+    for _ in range(10):
+        store.patient(drugs=[], diabetes=False)
     client = store.client()
     wide, narrow = [DIABETES], [DIABETES, METFORMIN]
     first, second = (wide, narrow) if wide_first else (narrow, wide)
@@ -143,9 +181,70 @@ def test_singling_out_one_patient(store):
     assert_refused(ask(client, {**METFORMIN, "max_age": 72}))
 
 
+@pytest.mark.parametrize("order", [(0, 1, 2), (2, 1, 0), (1, 2, 0)])
+def test_three_queries_cannot_isolate_one_patient(store, order):
+    """All, minus up to 49, minus from 51 would leave the one patient aged 50."""
+    for age in [40] * 30 + [50] + [60] * 30:
+        store.patient(age=age)
+    client = store.client()
+    queries = [DIABETES, {**DIABETES, "max_age": 49}, {**DIABETES, "min_age": 51}]
+    assert [ask(client, queries[i]).status_code for i in order].count(200) < 3
+
+
+def test_no_answered_set_of_queries_leaves_a_small_group(store):
+    rng = random.Random(7)
+    for _ in range(300):
+        store.patient(age=rng.randint(20, 80), drugs=[(0, 40)] * rng.randint(0, 1),
+                      labs=[(1, rng.choice([5.0, 6.0, 7.0]))])
+    store.client()
+    counter, answered = PrivateCounter(store.path), []
+    for _ in range(300):
+        low, high = sorted(rng.sample(range(20, 81), 2))
+        criteria = [{**DIABETES, "min_age": low, "max_age": high}]
+        if rng.random() < 0.5:
+            criteria.append(rng.choice([METFORMIN, {"type": "lab", "code": "4548-4", "above": 5.5}]))
+        query = Query.model_validate({"criteria": criteria})
+        try:
+            counter.count(query)
+            answered.append(counter._patients(query))
+        except engine.Refused:
+            pass
+    groups = {}
+    for row in store.rows["patients"]:
+        signature = tuple(row["patient_id"] in group for group in answered)
+        groups[signature] = groups.get(signature, 0) + 1
+    assert len(answered) > 3 and min(groups.values()) >= 10
+
+
+def test_an_earlier_query_cannot_block_the_research_question(store):
+    for _ in range(20):
+        store.patient(labs=HIGH)
+        store.patient()
+    store.patient(labs=[(1, 5.75)])
+    client, close = store.client(), copy.deepcopy(QUESTION)
+    close["criteria"][2]["above"] = 5.8
+    assert_refused(client.post("/count", json=close))
+    assert client.post("/count", json=QUESTION).json() == {"count": 21}
+
+
+@pytest.mark.parametrize("dataset, status", [("d1", 403), ("d2", 200)])
+def test_history_only_counts_for_the_same_data(store, tmp_path, dataset, status):
+    for _ in range(20):
+        store.patient()
+    for _ in range(12):
+        store.patient(age=70)
+    assert ask(store.client(), {**DIABETES, "min_age": 60}).status_code == 200
+    (tmp_path / "next").mkdir()
+    rebuilt = Store(tmp_path / "next", dataset)
+    rebuilt.rows = store.rows
+    rebuilt.patient(age=65)  # beside the earlier answer, "from 66" would single this patient out
+    Path(rebuilt.path + ".answered.jsonl").write_text(Path(store.path + ".answered.jsonl").read_text())
+    assert ask(rebuilt.client(), {**DIABETES, "min_age": 66}).status_code == status
+
+
 def test_same_query_reworded_is_still_answered(store):
     for _ in range(12):
-        store.patient()
+        store.patient(labs=HIGH)
     client = store.client()
     client.post("/count", json=QUESTION)
     drug, diagnosis, lab = copy.deepcopy(QUESTION["criteria"])
@@ -158,7 +257,7 @@ def test_history_holds_no_patients_or_counts(store):
         store.patient()
     ask(store.client(), DIABETES)
     saved = Path(store.path + ".answered.jsonl").read_text()
-    assert json.loads(saved) == {"criteria": [DIABETES]}
+    assert json.loads(saved) == {"dataset": "d1", "query": {"criteria": [DIABETES]}}
 
 
 @pytest.mark.parametrize("criteria, message", [
@@ -186,8 +285,8 @@ def test_malformed_queries_are_rejected_clearly(store, criteria, message):
 def test_drug_matches_any_whole_ingredient(store, name, counted):
     for _ in range(12):
         store.patient()
-    row = store.rows["medications"][0]
-    store.rows["medications"][0] = (*row[:3], name, *row[4:])
+        store.patient(drugs=[])
+    store.rows["medications"][0]["generic_name"] = name
     expected = 12 if counted else 11
     assert ask(store.client(), METFORMIN).json() == {"count": expected}
 
@@ -195,4 +294,10 @@ def test_drug_matches_any_whole_ingredient(store, name, counted):
 def test_sql_in_a_code_is_only_text(store):
     for _ in range(12):
         store.patient()
-    assert_refused(ask(store.client(), {"type": "drug", "code": "x' OR 1=1 --"}))
+    assert_unknown(ask(store.client(), {"type": "drug", "code": "x' OR 1=1 --"}))
+
+
+def test_too_many_queries_have_to_wait(store, monkeypatch):
+    monkeypatch.setattr("clinical.query.api.MAX_PER_MINUTE", 3)
+    client = store.client()
+    assert [ask(client, DIABETES).status_code for _ in range(4)] == [404, 404, 404, 429]

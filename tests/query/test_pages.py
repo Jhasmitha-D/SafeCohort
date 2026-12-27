@@ -19,7 +19,8 @@ def client(tmp_path_factory):
     ("GET", "/count", None, 405, "That doesn't work here"),
     ("POST", "/count", b"x" * 20_000, 413, "Query too long"),
     ("POST", "/count", b"{}", 422, "Invalid query"),
-    ("POST", "/count", b'{"criteria": [{"type": "drug", "code": "nothing"}]}', 403, "Refused"),
+    ("POST", "/count", b'{"criteria": [{"type": "drug", "code": "metformin", "max_age": 1}]}', 403, "Refused"),
+    ("POST", "/count", b'{"criteria": [{"type": "drug", "code": "nothing"}]}', 404, "Page not found"),
 ])
 def test_errors_are_pages_for_people_and_json_for_scripts(client, method, path, body, status, title):
     kind = {"content-type": "application/json"}

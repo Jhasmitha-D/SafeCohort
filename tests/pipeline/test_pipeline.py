@@ -1,6 +1,7 @@
 """Bad inputs go in, and each test shows how the pipeline responds."""
 
 import csv
+from datetime import date
 
 import duckdb
 import pytest
@@ -56,7 +57,7 @@ def rejected(con):
     (hba1c(value="nan"), "not_a_number"),
     (hba1c(value=""), "blank_field"),
     (hba1c(date="2015-02-30T10:00:00Z"), "impossible_date"),
-    (hba1c(date="01/06/2015"), "impossible_date"),
+    (hba1c(date="01/06/2015"), "ambiguous_date"),
     (hba1c(date="1979-01-01T10:00:00Z"), "before_birth"),
     (hba1c(date="2999-01-01T10:00:00Z"), "future_date"),
     (hba1c(patient="nobody"), "unknown_patient"),
@@ -108,12 +109,115 @@ def test_all_of_a_patients_dates_move_together_and_ids_are_stable(run):
     assert str(first[1]) != "2015-01-01"
 
 
-@pytest.mark.parametrize("secret", [ANN, "999-11-2222", "seen by Ann123", "lives at 1 Elm Street"])
-def test_the_run_stops_if_identifying_text_would_get_out(run, tmp_path, secret):
+def note(text, code="1"):
+    return ["2015-06-01", ANN, code, "Note", text, "", "text"]
+
+
+@pytest.mark.parametrize("secret", [
+    ANN, "999-11-2222", "seen by Ann123", "lives at 1 Elm Street", "seen Gonzalez today", "Gonzalez's scan",
+    "born 1980-03-15", "born 3/15/1980", "born 15 March 1980", "call 617-555-0123", "call (617) 555 0123",
+    "ann@example.org"])
+def test_identifying_text_is_removed_and_the_rest_of_the_run_goes_on(run, secret):
+    con = run(observations=[note(secret), hba1c()], patients=[
+        [ANN, "1980-03-15", "", "999-11-2222", "Ann123", "Gonzalez", "1 Elm Street", "F"]])
+    assert con.execute("SELECT value_text, value_num FROM observations ORDER BY code").fetchall() == [
+        ("[removed]", None), (None, 6.5)]
+    assert con.execute("SELECT row_count FROM rule_counts WHERE rule = 'identifying_value'").fetchone() == (1,)
+
+
+def test_everyday_words_are_not_taken_for_names(run):
+    con = run(observations=[note("Normal"), note("Never smoker", "2")], patients=[
+        [ANN, "1980-03-15", "", "", "Ann123", "Normal", "1 Elm Street", "F"]])
+    assert con.execute("SELECT value_text FROM observations ORDER BY code").fetchall() == [
+        ("Normal",), ("Never smoker",)]
+
+
+def test_a_code_that_names_someone_is_rejected(run):
+    assert rejected(run(observations=[note("fine", code="Ray456")])) == [(1, "identifying_code")]
+
+
+def test_the_last_check_stops_the_run_if_removal_missed_something(run, tmp_path, monkeypatch):
+    monkeypatch.setattr("clinical.pipeline.run.remove_identifying", lambda con, known: None)
     with pytest.raises(LeakError) as error:
-        run(observations=[["2015-06-01", ANN, "1", "Note", secret, "", "text"]])
-    assert secret not in str(error.value)
+        run(observations=[note("seen by Ann123")])
+    assert "Ann123" not in str(error.value)
     assert not (tmp_path / "store.duckdb").exists()
+
+
+def test_names_addresses_and_id_numbers_become_stable_made_up_ids(run):
+    same = [["1", "1980-01-01", "", "999-11-2222", "Ann", "Lee", "1 Elm Street", "F"],
+            ["2", "1980-01-01", "", "999-33-4444", "Bob", "Lee", " 1 ELM street", "M"]]
+    query = "SELECT name_id, address_id, ssn_id, patient_id FROM patients ORDER BY gender"
+    first, again = (run(patients=same, name=name).execute(query).fetchall() for name in ("store", "again"))
+    assert first == again
+    (ann, bob) = first
+    assert ann[1] == bob[1] and ann[0] != bob[0] and ann[2] != bob[2]
+    assert len({*ann, *bob}) == 7
+
+
+@pytest.mark.parametrize("written, read", [
+    ("2015/06/01", "2015-06-01"), ("20150601", "2015-06-01"), ("1 Jun 2015", "2015-06-01"),
+    ("01-Jun-2015", "2015-06-01"), ("June 1, 2015 10:30", "2015-06-01"), ("13/06/2015", "2015-06-13"),
+    ("06/13/2015 9:05 AM", "2015-06-13"), ("06.06.2015", "2015-06-06"), ("1/6/15", None), ("soon", None),
+])
+def test_dates_are_read_in_other_formats(run, written, read):
+    # A known day beside it, because the stored dates are shifted.
+    con = run(observations=[hba1c(date=written), hba1c(date="2015-01-01", value="7")])
+    days = con.execute("SELECT max(obs_date) - min(obs_date), count(*) FROM observations").fetchone()
+    assert days == ((date.fromisoformat(read) - date(2015, 1, 1)).days if read else 0, 2 if read else 1)
+
+
+@pytest.mark.parametrize("others, day", [
+    (["25/12/2015"], date(2015, 4, 3)),          # this file writes the day first
+    (["12/25/2015"], date(2015, 3, 4)),          # this one the month
+    (["25/12/2015", "12/25/2015"], None),        # both, so it stays unclear
+    ([], None),
+])
+def test_an_unclear_date_is_only_read_when_the_file_settles_it(run, others, day):
+    con = run(observations=[hba1c(date="2015-01-01", value="7"), hba1c(date="03/04/2015", value="8"),
+                            *(hba1c(date=other) for other in others)])
+    gap = con.execute("""SELECT max(obs_date) FILTER (value_num = 8) - max(obs_date) FILTER (value_num = 7)
+                         FROM observations""").fetchone()[0]
+    assert gap == (day and (day - date(2015, 1, 1)).days)
+    assert rejected(con) == ([] if day else [(2, "ambiguous_date")])
+
+
+@pytest.mark.parametrize("kind", ["", "text", "Numeric "])
+def test_a_number_with_the_wrong_type_is_still_a_number(run, kind):
+    con = run(observations=[hba1c(kind=kind), note("Never smoker")])
+    assert con.execute("SELECT value_num, value_text FROM observations ORDER BY code").fetchall() == [
+        (None, "Never smoker"), (6.5, None)]
+
+
+@pytest.mark.parametrize("code, value, unit", [("2339-0", "-500", "mg/dL"), ("39156-5", "9999", "kg/m2")])
+def test_unbelievable_results_are_rejected(run, code, value, unit):
+    row = ["2015-06-01", ANN, code, "Test", value, unit, "numeric"]
+    assert rejected(run(observations=[row])) == [(1, "implausible_value")]
+
+
+def test_nobody_can_work_out_an_age_over_90(run):
+    old = [[ANN, "1900-01-01", "", "", "Ann1", "Lee2", "1 Elm Street", "F"]]
+    days = ["1985-01-01", "1990-06-01", "1999-01-01", "1999-01-01", "2010-01-01"]
+    con = run(patients=old, observations=[hba1c(date=day, value=f"{5 + n}") for n, day in enumerate(days)])
+    ages = con.execute("""SELECT age_at_obs, (obs_date - min(obs_date) OVER ()) / 365.25 + 85
+                          FROM observations ORDER BY value_num""").fetchall()
+    assert [age for age, _ in ages] == [85, 90, 90, 90, 90]
+    assert max(worked_out for _, worked_out in ages) < 91
+    shown = [day for (day,) in con.execute("SELECT obs_date FROM observations ORDER BY value_num").fetchall()]
+    assert shown[1] < shown[2] == shown[3] < shown[4]
+
+
+def test_every_rule_is_listed_even_when_it_found_nothing(run):
+    counts = dict(run().execute("SELECT rule, sum(row_count) FROM rule_counts GROUP BY rule").fetchall())
+    assert counts["unknown_patient"] == counts["ambiguous_date"] == counts["stray_quote"] == 0
+
+
+def test_the_same_data_keeps_its_name(run):
+    def name(**rows):
+        return run(**rows).execute("SELECT dataset_id FROM dataset").fetchone()[0]
+    first = name(observations=[hba1c(), hba1c(value="7")])
+    assert name(observations=[hba1c(value="7"), hba1c()], name="b") == first
+    assert name(observations=[hba1c()], name="c") != first
 
 
 def test_the_rejection_log_holds_no_raw_values(run):
@@ -142,14 +246,15 @@ def test_risk_counts_patients_nobody_else_matches(run):
     people = [[f"{n}", "1980-01-01", "", "", f"First{n}", f"Last{n}", f"{n} Elm Road", sex]
               for n, sex in enumerate("FFM")]
     risk = run(patients=people).execute("SELECT patients, unique_patients FROM privacy_risk").fetchall()
-    assert risk == [(3, 1)] * 3
+    assert risk == [(3, None)] * 3  # one patient, shown as under 10
 
 
 def test_the_demo_runs(capsys):
     from clinical.demo import main
     main()
     shown = capsys.readouterr().out
-    assert shown.count("rejected,") == 7 and shown.count("Refused") == 3 and "stopped," in shown
+    assert shown.count("rejected,") == 9 and shown.count("(1 row)") == 5 and shown.count("Refused") == 3
+    assert "  15, with 14 bad rows" in shown
 
 
 def test_the_page_and_quality_totals_are_served(run, tmp_path):
