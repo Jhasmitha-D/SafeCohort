@@ -3,6 +3,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from ..pipeline.drugs import BRANDS
+
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Number = Annotated[float, Field(allow_inf_nan=False)]
 
@@ -30,7 +32,7 @@ class Criterion(Strict):
     @model_validator(mode="after")
     def check(self):
         if self.type == "drug":
-            self.code = self.code.lower()
+            self.code = BRANDS.get(self.code.lower(), self.code.lower())
         lows = [v for v in (self.above, self.at_least) if v is not None]
         highs = [v for v in (self.below, self.at_most) if v is not None]
         if (lows or highs) and self.type != "lab":

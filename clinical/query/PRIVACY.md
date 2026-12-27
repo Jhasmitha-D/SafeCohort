@@ -2,18 +2,21 @@
 
 1. Only counts come out. No endpoint returns a record or an ID.
 2. A count under 10 is refused. The privacy risk scores say "under 10" too.
-3. Every answered query is remembered, and splits the patients into those who match and those who don't. Together, the answered queries sort everyone into groups that no combination of answers can look inside. A new query is refused if it would leave any of these groups with 1 to 9 patients. It is also refused if a different query picks exactly the same patients, because that shows nobody fits one but not the other.
+3. Every answered query is remembered. A new one is refused if adding and subtracting the answers, in any combination, could give the count of a group that holds only patients from small cells. A cell is a set of patients who got the same yes or no from every query, and it is small if it has 1 to 9 patients. The total number of patients counts as an answer too. A query is also refused if earlier answers already fix its count, because that would show that some group is empty.
 4. Rules 2 and 3 give the same words, so a refusal doesn't say which rule applied or how close the count was.
 5. A code that fewer than 10 patients have gets the same reply as one that doesn't exist. Only names that 10 or more patients have can be searched for.
 
 The research question counts as answered from the start, so no other query can block it. Repeating an answered query always works, even reworded. The history file holds queries only, never patients or counts. It is tied to the data, so rebuilding from the same files keeps it and different files start afresh.
 
+The check is linear algebra: each query is a row of zeros and ones over the large cells. While those rows are independent, no sum of them can cancel every large cell and leave only a small one. Overlap alone is fine, so most harmless questions still get an answer.
+
 **How combined queries could reveal someone.** "Diabetes" gives 382. "First recorded by age 49" gives 370 and "from age 51" gives 11. Each looks safe, but 382 - 370 - 11 leaves one patient, first recorded at 50. Repeating all three with a second diagnosis added would show whether that patient has it. The guard refuses the query that would complete the set.
 
 ## Limits
 
+- **Exact sums only.** The guard stops counts from being combined into a small group. It doesn't stop reasoning about likelihood, or people who already know other facts.
 - **Refusals say a little.** A refusal means some group would be under 10, and that depends on real data.
 - **Order matters.** An early query can block a later, reasonable one.
-- **One shared history.** This stops people pooling answers, but one user can block another. There are no logins. A server takes 300 queries a minute in total.
+- **One shared history.** This stops people pooling answers, but one user can block another. There are no logins. Each visitor can send 60 queries a minute.
 - **New data starts afresh.** Two versions of a dataset that differ by a few patients could be compared.
 - **One process per store.** Two servers running together don't see each other's new answers. Deleting the history file resets the guard, and so does access to the store file, so both must stay private.

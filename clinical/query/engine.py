@@ -1,5 +1,6 @@
 """Turns a query into SQL, then decides whether its count is safe to release."""
 import json
+from collections import Counter
 from pathlib import Path
 from threading import Lock
 
@@ -8,8 +9,9 @@ import duckdb
 from .model import Criterion, Query
 
 MIN_COUNT = 10
+PRIME = 2**61 - 1
 REFUSAL = "Refused: this count cannot be released under the privacy rules."
-UNKNOWN = "No diagnosis, drug or lab here has that code. Pick one from the list of searchable names."
+UNKNOWN = "No diagnosis, drug or lab here matches that name or code. Pick one from the list."
 QUESTION = Path(__file__).parent / "research_question.json"
 
 # type: (table, code test, date column, age column)
@@ -93,17 +95,35 @@ def query_sql(query: Query) -> tuple[str, list]:
     return f"WITH {', '.join(steps)} SELECT patient_id FROM s0{joins}", params
 
 
-def split(cells: list[set], group: set) -> list[set]:
-    """Divide every cell into the patients inside and outside the group."""
-    return [part for cell in cells for part in (cell & group, cell - group) if part]
+def independent(cells: list[int], size: int) -> bool:
+    """Do these cells, read as rows of `size` zeros and ones, tell every query apart?
+
+    Gaussian elimination. Working modulo a prime can only lead to an extra refusal, never a leak.
+    """
+    pivots = {}  # column -> reduced row that starts there
+    for cell in cells:
+        row = [cell >> i & 1 for i in range(size)]
+        for column in range(size):
+            if not row[column]:
+                continue
+            if column not in pivots:
+                inverse = pow(row[column], -1, PRIME)
+                pivots[column] = [value * inverse % PRIME for value in row]
+                break
+            factor, known = row[column], pivots[column]
+            row = [(value - factor * other) % PRIME for value, other in zip(row, known)]
+        if len(pivots) == size:
+            return True
+    return False
 
 
 class PrivateCounter:
     """The only way to get a count. Patient sets never leave this class.
 
     Answered queries divide all patients into cells: people in one cell got the same yes or no from
-    every query. Combining answers can't describe a group smaller than a cell, however many are
-    combined, so a query is refused if it would leave a cell with fewer than MIN_COUNT patients.
+    every query. Adding and subtracting counts gives away a small group when everyone in a large cell
+    cancels out and only small cells, or nobody, are left. That can't happen as long as the large
+    cells alone tell all the queries apart, so a query that would break this is refused.
     """
 
     def __init__(self, store: str | Path, history: str | Path | None = None):
@@ -114,11 +134,13 @@ class PrivateCounter:
         self.terms = find_terms(self._db)
         self._known = {(term["type"], term["code"]) for term in self.terms}
         self._answered = {}  # meaning of the query -> patients it counted
-        self._cells = [{row[0] for row in self._db.execute("SELECT patient_id FROM patients").fetchall()}]
+        # One bit per answered query, set for the patients it counted. Bit 0 is everyone, because the
+        # total number of patients is public.
+        self._bits = {row[0]: 1 for row in self._db.execute("SELECT patient_id FROM patients").fetchall()}
         self._dataset = (self._db.execute("SELECT dataset_id FROM dataset").fetchone() or [None])[0]
         # The research question counts as answered from the start, so no other query can block it.
         question = Query.model_validate_json(QUESTION.read_text())
-        if self._is_safe(question.meaning(), self._patients(question)):
+        if self._is_safe(self._patients(question)):
             self._remember(question.meaning(), self._patients(question))
         if self._history.exists():
             for line in self._history.read_text().splitlines():
@@ -133,17 +155,17 @@ class PrivateCounter:
     def _patients(self, query: Query) -> set:
         return {row[0] for row in self._db.execute(*query_sql(query)).fetchall()}
 
-    def _is_safe(self, meaning, group: set) -> bool:
+    def _is_safe(self, group: set) -> bool:
         if len(group) < MIN_COUNT:
             return False
-        # Two queries with the same patients tell that nobody fits one but not the other.
-        if any(group == other for known, other in self._answered.items() if known != meaning):
-            return False
-        return all(len(cell) >= MIN_COUNT for cell in split(self._cells, group))
+        size = len(self._answered) + 2  # everyone, the answered queries and this one
+        cells = Counter(bits | (patient in group) << (size - 1) for patient, bits in self._bits.items())
+        return independent([cell for cell, patients in cells.items() if patients >= MIN_COUNT], size)
 
     def _remember(self, meaning, group: set):
         self._answered[meaning] = group
-        self._cells = split(self._cells, group)
+        for patient in group:
+            self._bits[patient] |= 1 << len(self._answered)
 
     def count(self, query: Query) -> int:
         for c in query.criteria:
@@ -153,7 +175,7 @@ class PrivateCounter:
             meaning = query.meaning()
             if meaning not in self._answered:
                 group = self._patients(query)
-                if not self._is_safe(meaning, group):
+                if not self._is_safe(group):
                     raise Refused
                 entry = {"dataset": self._dataset, "query": query.model_dump(exclude_defaults=True)}
                 with self._history.open("a") as f:  # save before answering
