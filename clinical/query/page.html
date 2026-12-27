@@ -83,6 +83,7 @@ async function ask() {
   try {
     const reply = await fetch("count", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(query) });
+    if (reply.status === 413) return answer("Query too long", "Use fewer criteria.", true);
     const body = await reply.json();
     if (reply.ok) answer(body.count.toLocaleString(), "patients");
     else if (reply.status === 403) answer("Refused", body.detail.replace("Refused: ", ""), true);
