@@ -20,7 +20,10 @@ NOTICE = ("Public demo on 300 made-up patients, so its counts differ from the fu
 
 
 def write_sample(folder):
-    """300 patients: 200 have diabetes, 150 of those take metformin, 120 then have a high HbA1c."""
+    """300 patients: 200 have diabetes, 150 of those take metformin, 120 then have a high HbA1c.
+
+    Another 30 have a high HbA1c without diabetes, so "any high HbA1c" is a different group.
+    """
     tables = {name: [] for name in COLUMNS}
     for n in range(300):
         who = f"00000000-0000-0000-0000-{n:012d}"
@@ -30,7 +33,7 @@ def write_sample(folder):
         if n < 150:
             tables["medications"].append(
                 ["2015-01-01T09:00:00Z", "", who, "860975", "Metformin hydrochloride 500 MG Oral Tablet"])
-        value = 6 + n % 30 / 10 if n < 120 else 5.2
+        value = 6 + n % 30 / 10 if n < 120 or n >= 270 else 5.2
         tables["observations"].append(
             ["2015-06-01T09:00:00Z", who, "4548-4", "Hemoglobin A1c", f"{value:.1f}", "%", "numeric"])
     folder.mkdir()
