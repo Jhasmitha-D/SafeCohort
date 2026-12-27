@@ -1,45 +1,43 @@
 # SafeCohort: design in one page
 
-**Answer to the research question: 66 patients.** A second script that shares no code with the pipeline reads the raw files and also gets 66. The method also agrees on two halves of the data with different patients (32 and 34).
+**Answer: 66 patients.** A second script that shares no code with the pipeline reads the raw files and also gets 66. Researchers often wait for a data team to clean and approve patient data before learning if a study has enough patients. SafeCohort gives them that count without showing them a record.
 
 ## Design
 
-`python -m clinical FOLDER` loads four CSVs as plain text into DuckDB, cleans them with a fixed list of rules, and writes one de-identified store. A small API counts patients in that store and never returns a record.
+`python -m clinical DATA` reads a zip, a folder or any mix of split and combined CSVs, applies a fixed list of rules, and writes one de-identified store. An API and a page count patients in it.
 
-- **Nothing disappears silently.** Every rejected row is logged with its file, row number and reason, but not its content. Every rule reports how many rows it touched.
-- **Units are checked against medicine, not only labels.** 12,773 total protein results are labelled g/dL but hold g/L values (60 to 80), so we divide them by 10. The same number of globulin results are labelled g/L but hold g/dL values, so we fix the label.
-- **Ages are computed before dates are shifted.** Moving a patient's dates can push an event across a birthday and change who counts as 18. We store the age at each event and no birth date.
-- **Privacy fails closed.** The finished store is compared with every identifying value in the input. One match stops the run and nothing is written.
+- **Nothing disappears silently.** Lines are checked one by one, so a broken row can't damage its neighbours. Clear mistakes are repaired, the rest rejected with a reason, and every rule reports its rows. A warning appears if lost rows could change the answer.
+- **Units are checked against medicine.** 12,773 total protein results say g/dL but hold g/L values, so we divide them by 10.
+- **Made-up IDs** replace names, addresses and every ID number, using a keyed hash. Dates shift per patient. Ages are computed first, because a shift can cross a birthday.
+- **Privacy fails closed.** Identifying text is removed, then the store is searched again. One match stops the run.
 
-## Our own features
+## Our own feature: the combined-query guard
 
-- **Overlapping-query guard.** Two safe counts can be subtracted to expose one person. We refuse a query when the patients it adds or drops, compared with any answered query, number 1 to 9. The idea came from the brief's written question about combined queries, and we chose to build it.
-- **Risk score.** Birth date, sex and city single out 1,470 of 3,539 patients in the raw files. Sex and age single out 14 in our store. A full diagnosis history still singles out 3,411, which is why the store stays private and only counts come out.
+The brief asks how safe counts could be combined to expose someone. With 382, 370 and 11 we could isolate one patient, so we built a guard. It tracks the groups that all answered queries create together, and refuses any query that would leave a group of 1 to 9. We also score how many patients known details single out: 1,470 of 3,539 in the raw files, 14 by sex and age in our store.
 
 ## Limits
 
-- The guard compares queries in pairs. Three or more could still be combined. A full fix needs a query audit or random noise, and noise would change exact answers.
-- The leak check finds values from `patients.csv`. It can't spot a new name typed into a note.
-- Only four tests have fixed unit rules, and only HbA1c has a believable range. Other tests use their most common unit.
-- 2,146 numeric results share a patient, test and time with a different value. We keep them all, because we can't tell which is right.
+- A full diagnosis history still singles out 3,411 patients, so the store stays private and only counts come out.
+- The guard refuses some harmless queries, and a refusal itself reveals a little.
+- The leak check knows the names in the patient file. It can't recognise a stranger's name in a note.
+- 30 common tests have believable ranges. Others only need a known unit.
+- After 364 record days past the 90th birthday, dates merge.
 
 ## Left out, and why
 
-- **Encounter and payer IDs, addresses and names:** no count needs them, so we drop them instead of storing replacements. One made-up patient ID stands in for them.
-- **ECG images and waveforms:** they can't be counted and could identify someone.
-- **Logins and rate limits:** needed for real use, but not to show the idea.
-- **Plain-English questions:** a wrong translation would give a confident wrong count.
+- **ECG images:** can't be counted, and could identify someone.
+- **Logins:** needed for real use, not to show the idea.
+- **Plain-English questions:** a wrong translation gives a confident wrong count. Names can be searched instead.
 
 ## AI log
 
-We used Claude to compare the problem statements, plan, profile the data, and write the code, tests and documents.
+We used Claude to plan, profile the data, and write and audit the code, tests and documents.
 
 | What it got wrong | What changed |
 |---|---|
-| Suggested ML record matching before reading the brief | Rejected: the files already join on patient ID |
-| Matched drug names exactly, missing combination drugs | Matches any whole ingredient |
-| Let DuckDB guess the CSV format, so one bad line stopped a small load | Columns are named outright |
-| Left the death date out of the required columns | Found while building the demo, now checked at load |
-| First risk score reported 0 patients at risk | Grouping was wrong, now fixed and tested |
+| One unclosed quote silently lost 15,876 rows | Lines are now checked one by one |
+| The first guard compared queries only in pairs | Three queries beat it, so it now tracks groups |
+| Dropped names and IDs instead of replacing them | Now replaced, as the brief says |
+| Matched drug names exactly, missing combinations | Matches any whole ingredient |
 
-We rejected plain hashing of IDs (anyone with the original IDs could redo it), ages taken from shifted dates, and random noise in counts.
+We rejected plain hashing (anyone with the IDs could redo it), ages from shifted dates, and random noise in counts.

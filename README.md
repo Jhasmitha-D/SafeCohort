@@ -1,7 +1,7 @@
 # SafeCohort
 
-Turns four raw patient CSV files into one clean, de-identified dataset, and answers count
-questions about it without revealing anyone.
+Turns raw patient CSV files into one clean, de-identified dataset, and answers count questions about
+it without revealing anyone.
 
 ## Run it
 
@@ -9,69 +9,81 @@ Needs Python 3.11 or newer.
 
 ```
 pip install -e ".[dev]"
-python -m clinical PATH_TO_DATA_FOLDER
+python -m clinical PATH_TO_DATA
 ```
 
-On Windows, with the zip in Downloads and this folder beside it:
+`PATH_TO_DATA` can be the zip, a folder, or one or more CSV files. A table may be split over several
+files, or all tables may sit in one CSV. Files are recognised by their columns. A file that could be
+either diagnoses or prescriptions is not guessed at: the run asks for a clearer name.
 
-```
-Expand-Archive ..\coherent-clinical-data-csv.zip -DestinationPath ..
-python -m clinical ..\coherent-clinical-data-csv
-```
-
-The folder must hold `patients.csv`, `conditions.csv`, `medications.csv` and `observations.csv`.
-The run writes `out/clinical.duckdb`, prints how many rows each rule touched, scores the privacy risk, and answers the
-research question. It takes seconds on the full dataset.
+The run writes `out/clinical.duckdb` in under half a minute on the full dataset. It prints how each
+file was read, how many rows were repaired or lost, how many rows each rule touched, the privacy risk,
+and the answer to the research question. If a rejected row could have changed that answer, a warning
+is printed beside it.
 
 The first run makes `clinical.key`, the secret behind the made-up IDs. Never share or commit it.
 With the same key, the same patient always gets the same made-up ID.
 
 ```
-python -m clinical.demo                                      # bad inputs and attacks, on made-up patients
-python -m clinical.query out/clinical.duckdb                 # web page and count API on localhost:8000
-python -m clinical.live                                      # public demo on 300 made-up patients
-python scripts/verify_answer.py PATH_TO_DATA_FOLDER          # second, independent answer
-python -m pytest                                             # all tests, including the bad inputs
+python -m clinical.demo PATH_TO_DATA                # the answer with 14 bad rows added, then attacks
+python -m clinical.query out/clinical.duckdb        # web page and count API on localhost:8000
+python -m clinical.live                             # public demo, needs no dataset
+python scripts/verify_answer.py PATH_TO_DATA_FOLDER # second, independent answer
+python -m pytest                                    # all tests, including the bad inputs
 ```
+
+`/status` shows whether each part of a running server works. The live demo uses the port in the `PORT`
+variable, or 8000.
+
+**Test data.** Nothing from the dataset is in this repository. The demo makes its bad rows from the
+dataset at run time. The live site has no dataset, so its 3,000 patients are drawn from percentages and
+typical lab values of large groups in the dataset (`clinical/sample_profile.json`). Its answer is 15,
+not the real 66. Unit tests use short hand-written rows with the dataset's codes and units.
 
 The design, its limits and the AI log are in [WRITEUP.md](WRITEUP.md).
 
-The live demo never uses the real data, so its counts (120 for the research question) differ from the
-real answer of 66. `python -m clinical.live` listens on the port in the `PORT` variable, or 8000.
-
-While either server runs, `/status` shows whether each part works. Browsers get a page, scripts get JSON.
-
 ## Cleaning rules
 
-| Case | What we do | Why |
-|---|---|---|
-| Blank patient, code, date or result | Reject | The record can't be used or placed |
-| Patient not in `patients.csv` | Reject | Age and identity can't be checked |
-| Unreadable, before-birth or future date | Reject | Guessing a date could change an answer |
-| Dates and timestamps mixed | Keep the calendar date as written | The question is asked in days |
-| Same patient, time, code, value and unit again | Keep the first | It is the same event, even if the billing details differ |
-| Same patient, time and code, different value | Keep all, and count them | We can't tell which one is right |
-| Stop date before start date | Blank the stop, keep the start | The start is still usable |
-| Record after the death date | Keep, and count them | Mostly death certificates, filed days later |
-| Unit is another spelling of the same unit | Rename | The value is unchanged |
-| HbA1c in mmol/mol | Convert to % | Standard published formula |
-| Total protein of 60 to 80 g/dL | Divide by 10 | Impossible in g/dL and normal in g/L |
-| Globulin in g/L | Relabel as g/dL | The values are only normal in g/dL |
-| Any other unit, or an HbA1c outside 2 to 20% | Reject | We don't guess |
-| Images and waveforms in ECG rows | Keep the row, drop the content | Can't be counted, and an ECG can identify someone |
+Rows are counts on the supplied dataset. Every run lists every rule, even at 0.
+
+| Case | What we do | Why | Rows |
+|---|---|---|---|
+| Quote never closed, blank cells at the end, old text encoding | Repair and count | The columns still line up | 0 |
+| Line with the wrong number of columns | Reject | Fixing it would need a guess | 0 |
+| Blank patient, code, date or result | Reject | The record can't be used or placed | 0 |
+| Patient not in the patient table | Reject | Age and identity can't be checked | 0 |
+| Unreadable, before-birth or future date | Reject, even for a diagnosis that would count | Guessing a date could change an answer | 0 |
+| Timestamps | Keep the calendar date as written | The question is asked in days | 1,850,255 |
+| Dates in other formats | Rewrite as year-month-day | One format everywhere | 0 |
+| 03/04/2020, where either order works | Use the order of the other dates in that file, else reject | A wrong guess moves the date by months | 0 |
+| Drug names | Reduce to generic ingredients | Brands and strengths hide the same drug | 371,117 |
+| Same patient, time, code, value and unit again | Keep the first | It is the same event, even if the billing differs | 1,364 |
+| Same patient, time and code, different value | Keep all, flag | We can't tell which one is right | 2,146 |
+| Blank stop date | Keep, flag | Still ongoing, or not recorded | 33,826 |
+| Stop date before start date | Blank the stop, keep the start | The start is still usable | 70 |
+| Record after the death date | Keep, flag | Mostly death certificates, filed days later | 2,222 |
+| Blank encounter | Keep, flag | No count needs it | 69,531 |
+| Lab type blank or wrong, on a test that holds numbers | Read it as a number | The label is wrong, not the result | 0 |
+| Another spelling of the same unit | Rename | The value is unchanged | 44,607 |
+| Total protein of 60 to 80 g/dL | Divide by 10 | Impossible in g/dL and normal in g/L | 12,773 |
+| HbA1c in mmol/mol | Convert to % | Standard published formula | 0 |
+| Any other unit, or a value outside the believable range | Reject | We don't guess | 0 |
+| Images and waveforms in ECG rows | Keep the row, drop the content | Can't be counted, and an ECG can identify someone | 2,144 |
+| Name, address, ID, date or phone number in free text | Replace the text with `[removed]` | It could identify someone | 0 |
+| Dates from the 90th birthday on | Keep the order, hide the gaps | The gaps would show an age over 90 | 267,398 |
 
 Every rejected row is in the `rejected_rows` table with its file, row number and reason, but never
-its content. Totals per rule are in `rule_counts`.
+its content. Totals per rule are in `rule_counts`, and per file in `input_files`.
 
 ## Privacy
 
-- Patient IDs become made-up IDs from a keyed hash. Names, addresses and all other ID numbers are
-  dropped, and that one made-up ID stands in for them.
+- Patient, name, address, birthplace, SSN, licence, passport, encounter and payer details each become a
+  made-up ID from a keyed hash. The same original always gets the same made-up ID.
 - All of a patient's dates move back by the same secret number of days, from 1 to 365.
 - Ages are worked out on the real dates before shifting, because a shift can move an event across a
   birthday. No birth date is stored, and ages of 90 or more are stored as 90.
-- Before a store is released, its text is compared with every identifying value in the input. One
-  match stops the run and nothing is written.
+- Identifying text is removed from notes and descriptions. The finished store is then searched again,
+  and one match stops the run with nothing written.
 - Counts are limited as explained in [clinical/query/PRIVACY.md](clinical/query/PRIVACY.md).
 
 Data source: Coherent Data Set, MITRE, CC BY 4.0. All patients are synthetic. The data isn't in this repository.

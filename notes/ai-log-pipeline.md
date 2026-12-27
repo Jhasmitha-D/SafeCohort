@@ -12,3 +12,7 @@ Changed or rejected:
 - Rejected plain hashing of patient IDs, because anyone with the original IDs could redo it.
 - Left DEATHDATE out of the required columns. The demo data showed it, and loading now checks for it.
 - The first risk score said 0 patients were at risk, because it grouped everyone together. Fixed, with a test.
+- An audit found that one unclosed quote made DuckDB swallow 15,876 rows without a word. Lines are now checked one by one before loading.
+- Names, addresses and other IDs were dropped at first. The brief says replace, so they now get made-up IDs.
+- The first leak check missed a plain surname in a note, and a city called Normal would have stopped a good run. Both have tests now.
+- Dates after the 90th birthday still showed how old someone was, because the gaps were real.
