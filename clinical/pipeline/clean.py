@@ -7,13 +7,12 @@ Each table goes through the same steps:
 """
 
 from .dates import learn_date_order
-from .drugs import generic_name
+from .drugs import name_drugs
 from .privacy import IDENTIFYING, REMOVED, replacements
 from .units import CONVERSIONS, MISLABELLED, PLAUSIBLE, STANDARD_UNITS, UNIT_ALIASES
 
 MAX_TEXT = 200
 MAX_AGE = 90
-MAX_LATE_DAYS = 364
 
 REASONS = {
     "blank_field": "a required field is blank",
@@ -27,12 +26,14 @@ REASONS = {
     "wrong_unit": "the unit doesn't fit this test and can't be converted",
     "implausible_value": "the value is outside the believable range for this test",
     "repeated_row": "an identical record is already kept",
+    "repeated_patient": "this patient is already kept, with the same birth date",
+    "conflicting_patient": "this patient is listed with different birth dates, so no age can be trusted",
 }
 
-PATIENT_RULES = ["blank_field", "ambiguous_date", "impossible_date", "future_date", "repeated_row"]
-EVENT_RULES = [*PATIENT_RULES, "unknown_patient", "identifying_code", "before_birth"]
+SHARED_RULES = ["blank_field", "ambiguous_date", "impossible_date", "future_date"]
+EVENT_RULES = [*SHARED_RULES, "repeated_row", "unknown_patient", "identifying_code", "before_birth"]
 RULES = {
-    "patients": PATIENT_RULES,
+    "patients": [*SHARED_RULES, "repeated_patient", "conflicting_patient"],
     "conditions": EVENT_RULES,
     "medications": EVENT_RULES,
     "observations": [*EVENT_RULES, "not_a_number", "wrong_unit", "implausible_value"],
@@ -45,19 +46,31 @@ CREATE TEMP MACRO age_on(birth, day) AS
 """
 
 
-def clean_all(con):
+def clean_all(con, own_drug_names=None):
+    """Clean every table. Returns the entries of the user's drug list that can't be used."""
     con.execute(MACROS)
     learn_date_order(con)
+    _tidy_codes(con)
     _patients(con)
     for name in ("conditions", "medications"):
         _stage_events(con, name)
     _stage_observations(con)
-    _dates_after_90(con)
+    refused = _drug_names(con, own_drug_names or {})
     for name in ("conditions", "medications"):
         _write_events(con, name)
     _write_observations(con)
     con.execute("""INSERT INTO rule_counts
                    SELECT source_file, rule, action, sum(row_count) FROM rule_log GROUP BY ALL ORDER BY ALL""")
+    return refused
+
+
+def _tidy_codes(con):
+    """Spreadsheets save the code 44054006 as 44054006.0."""
+    for name in ("conditions", "medications", "observations"):
+        rows = con.execute(
+            f"""UPDATE raw_{name} SET CODE = regexp_replace(trim(CODE), '\\.0+$', '')
+                WHERE regexp_full_match(trim(CODE), '\\d+\\.0+')""").fetchone()[0]
+        con.execute("INSERT INTO rule_log VALUES (?, 'code_rewritten', 'changed', ?)", [f"{name}.csv", rows])
 
 
 def _count(con, name, rule, action, query):
@@ -90,12 +103,14 @@ def _patients(con):
                        WHEN birth IS NULL AND is_ambiguous(BIRTHDATE) THEN 'ambiguous_date'
                        WHEN birth IS NULL THEN 'impossible_date'
                        WHEN birth > current_date THEN 'future_date'
-                       WHEN row_number() OVER (PARTITION BY patient ORDER BY birth IS NULL, source, rn) > 1
-                       THEN 'repeated_row' END AS rule
+                       WHEN min(birth) OVER same <> max(birth) OVER same THEN 'conflicting_patient'
+                       WHEN row_number() OVER (same ORDER BY birth IS NULL, source, rn) > 1
+                       THEN 'repeated_patient' END AS rule
            FROM (SELECT *, tidy(Id) AS patient, to_day(BIRTHDATE, day_first) AS birth,
                         CASE WHEN upper(GENDER) IN ('F', 'M') THEN upper(GENDER) END AS gender,
                         to_day(DEATHDATE, day_first) AS death
-                 FROM raw_patients LEFT JOIN date_order USING (source))"""
+                 FROM raw_patients LEFT JOIN date_order USING (source))
+           WINDOW same AS (PARTITION BY patient)"""
     )
     _reject(con, "patients")
     _count(con, "patients", "date_rewritten", "changed",
@@ -155,59 +170,44 @@ def _stage_events(con, name):
     _count(con, name, "after_death", "flagged", f"SELECT count(*) {good} AND day > death")
 
 
-def _dates_after_90(con):
-    """Number a patient's days from the 90th birthday on, so later dates keep only their order.
-
-    Real gaps would show how far past 90 someone is. So would very many record days, which is why
-    any beyond MAX_LATE_DAYS share the last date. Before that, every comparison stays the same.
-    """
-    days = " UNION ".join(
-        f"SELECT patient, birth, {column} AS day FROM staged_{name} WHERE rule IS NULL"
-        for name, column in [("conditions", "day"), ("conditions", "stop_day"), ("medications", "day"),
-                             ("medications", "stop_day"), ("observations", "day")])
-    con.execute(
-        f"""CREATE TEMP TABLE late_days AS
-            SELECT patient, day, (birth + INTERVAL 90 YEAR)::DATE
-                   + least(dense_rank() OVER (PARTITION BY patient ORDER BY day), {MAX_LATE_DAYS})::INTEGER AS shown
-            FROM ({days}) WHERE age_on(birth, day) >= {MAX_AGE}"""
-    )
-    for name in ("conditions", "medications", "observations"):
-        _count(con, name, "date_after_90", "changed",
-               f"SELECT count(*) FROM staged_{name} JOIN late_days USING (patient, day) WHERE rule IS NULL")
-
-
 def _write_events(con, name):
     generic = ""
     if name == "medications":
-        _drug_names(con)
         generic = "generic_name,"
     con.execute(
         f"""INSERT INTO {name}
             SELECT patient_id, {replacements(["ENCOUNTER", "PAYER"] if generic else ["ENCOUNTER"])},
-                   trim(CODE), DESCRIPTION, {generic} coalesce(l.shown, s.day) - shift,
-                   CASE WHEN stop_day >= s.day THEN coalesce(ls.shown, stop_day) - shift END,
-                   least(age_on(birth, s.day), {MAX_AGE})
-            FROM staged_{name} s {"JOIN drug_names USING (DESCRIPTION)" if generic else ""}
-            LEFT JOIN late_days l ON l.patient = s.patient AND l.day = s.day
-            LEFT JOIN late_days ls ON ls.patient = s.patient AND ls.day = s.stop_day
-            WHERE rule IS NULL ORDER BY patient_id, s.day"""
+                   trim(CODE), DESCRIPTION, {generic} day - shift,
+                   CASE WHEN stop_day >= day THEN stop_day - shift END,
+                   least(age_on(birth, day), {MAX_AGE})
+            FROM staged_{name} {"JOIN drug_names USING (CODE, DESCRIPTION)" if generic else ""}
+            WHERE rule IS NULL ORDER BY patient_id, day"""
     )
 
 
-def _drug_names(con):
+def _drug_names(con, own):
+    """Give every prescription a generic name, and list the names nobody has confirmed."""
     # A blank description can't name a drug, so fall back to another row with the same code.
     con.execute(
         """UPDATE staged_medications s SET DESCRIPTION = coalesce(
                (SELECT min(DESCRIPTION) FROM raw_medications r WHERE r.CODE = s.CODE), 'unknown')
            WHERE DESCRIPTION IS NULL"""
     )
-    con.execute("CREATE TEMP TABLE drug_names (DESCRIPTION VARCHAR, generic_name VARCHAR)")
-    found = con.execute("SELECT DISTINCT DESCRIPTION FROM staged_medications").fetchall()
-    if found:
-        con.executemany("INSERT INTO drug_names VALUES (?, ?)", [(d, generic_name(d)) for (d,) in found])
-    _count(con, "medications", "generic_name", "changed",
-           """SELECT count(*) FROM staged_medications JOIN drug_names USING (DESCRIPTION)
-              WHERE rule IS NULL AND DESCRIPTION <> generic_name""")
+    found = con.execute(
+        "SELECT DISTINCT CODE, DESCRIPTION FROM staged_medications WHERE rule IS NULL ORDER BY ALL").fetchall()
+    con.execute("CREATE TEMP TABLE drug_names (CODE VARCHAR, DESCRIPTION VARCHAR, generic_name VARCHAR, how VARCHAR)")
+    drugs, refused = name_drugs(found, own)
+    if drugs:
+        con.executemany("INSERT INTO drug_names VALUES (?, ?, ?, ?)", drugs)
+    named = "FROM staged_medications JOIN drug_names USING (CODE, DESCRIPTION) WHERE rule IS NULL"
+    _count(con, "medications", "generic_name", "changed", f"SELECT count(*) {named} AND DESCRIPTION <> generic_name")
+    for how, action in [("name_from_code", "changed"), ("name_from_list", "changed"), ("name_unconfirmed", "flagged")]:
+        _count(con, "medications", how, action, f"SELECT count(*) {named} AND how = '{how}'")
+    con.execute(
+        f"""INSERT INTO unconfirmed_drugs
+            SELECT trim(CODE), DESCRIPTION, generic_name, count(*) {named} AND how = 'name_unconfirmed'
+            GROUP BY ALL ORDER BY count(*) DESC, DESCRIPTION""")
+    return refused
 
 
 def _unit_tables(con):
@@ -310,10 +310,9 @@ def _write_observations(con):
     con.execute(
         f"""INSERT INTO observations
             SELECT patient_id, {replacements(["ENCOUNTER"])}, CODE, DESCRIPTION,
-                   coalesce(l.shown, s.day) - shift, value_num,
+                   day - shift, value_num,
                    CASE WHEN NOT is_number AND length(VALUE) <= {MAX_TEXT} THEN VALUE END,
                    CASE WHEN is_number THEN standard_unit END,
-                   least(age_on(birth, s.day), {MAX_AGE})
-            FROM staged_observations s LEFT JOIN late_days l ON l.patient = s.patient AND l.day = s.day
-            WHERE rule IS NULL ORDER BY CODE, patient_id, s.day"""
+                   least(age_on(birth, day), {MAX_AGE})
+            FROM staged_observations WHERE rule IS NULL ORDER BY CODE, patient_id, day"""
     )

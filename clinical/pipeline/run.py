@@ -7,21 +7,28 @@ import duckdb
 
 from ..query.engine import QUESTION
 from .clean import clean_all
+from .drugs import load_own_names
 from .load import load_raw
 from .privacy import Identifying, add_macros, check_no_leaks, load_key, remove_identifying
 from .risk import score_risk
 from .sources import TABLES
 
+REPEATS = "('repeated_row', 'repeated_patient')"  # nothing is lost, because one copy is kept
 SCHEMA = Path(__file__).parent.parent / "schema.sql"
 
 
-def build(data, store_path, key_path):
-    """Build the store from one path or a list of them. It only appears at store_path once every step, leak check included, passes."""
+def build(data, store_path, key_path, drug_names=None):
+    """Build the store from one path or a list of them, and return a summary.
+
+    The store only appears at store_path once every step, leak check included, passes.
+    `drug_names` is an optional CSV with the user's own confirmed drug names.
+    """
     store_path = Path(store_path)
     store_path.parent.mkdir(parents=True, exist_ok=True)
     draft = store_path.with_name(store_path.name + ".draft")
     draft.unlink(missing_ok=True)
     key = load_key(key_path)
+    own_names = load_own_names(drug_names) if drug_names else {}
 
     # Raw rows live in memory only. They are never written into the store.
     con = duckdb.connect()
@@ -35,11 +42,12 @@ def build(data, store_path, key_path):
         name_dataset(con)
         known = Identifying(con)
         remove_identifying(con, known)
-        clean_all(con)
+        refused = clean_all(con, own_names)
         score_risk(con)
         check_no_leaks(con, known)
         lost_from_answer = count_losses(con)
-        summary = {**files, **summarise(con), "lost_from_answer": lost_from_answer}
+        summary = {**files, **summarise(con), "lost_from_answer": lost_from_answer,
+                   "refused_drug_names": refused}
         con.execute("USE memory")
         con.execute("DETACH out")
         draft.replace(store_path)
@@ -60,18 +68,18 @@ def name_dataset(con):
 def count_losses(con):
     """Total the lost rows per file. Return how many could have changed the research question."""
     con.execute(
-        """UPDATE out.input_files f SET
+        f"""UPDATE out.input_files f SET
                repeated = (SELECT count(*) FROM out.rejected_rows r
-                           WHERE r.source_file = f.source_file AND rule = 'repeated_row'),
+                           WHERE r.source_file = f.source_file AND rule IN {REPEATS}),
                lost = (SELECT count(*) FROM out.rejected_rows r
-                       WHERE r.source_file = f.source_file AND rule <> 'repeated_row')"""
+                       WHERE r.source_file = f.source_file AND rule NOT IN {REPEATS})"""
     )
     codes = {c["type"]: c["code"] for c in json.loads(QUESTION.read_text())["criteria"]}
     lost = "rule <> 'repeated_row' AND (CODE IS NULL OR"
     return con.execute(
         f"""SELECT (SELECT count(*) FROM out.rejected_rows
                     WHERE rule IN ('unreadable_row', 'unknown_record'))
-                 + (SELECT count(*) FROM staged_patients WHERE rule <> 'repeated_row')
+                 + (SELECT count(*) FROM staged_patients WHERE rule NOT IN {REPEATS})
                  + (SELECT count(*) FROM staged_conditions WHERE {lost} trim(CODE) = ?))
                  + (SELECT count(*) FROM staged_medications WHERE {lost} DESCRIPTION IS NULL
                                                               OR contains(lower(DESCRIPTION), ?)))
@@ -85,6 +93,7 @@ def summarise(con):
     return {
         "kept": {t: con.execute(f"SELECT count(*) FROM out.{t}").fetchone()[0] for t in tables},
         "files": con.execute("SELECT * FROM out.input_files ORDER BY source_file").fetchall(),
+        "unconfirmed_drugs": con.execute("SELECT * FROM out.unconfirmed_drugs").fetchall(),
         "rules": con.execute(
             "SELECT * FROM out.rule_counts ORDER BY source_file, action, rule"
         ).fetchall(),
