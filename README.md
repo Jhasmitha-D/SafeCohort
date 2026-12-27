@@ -12,6 +12,13 @@ pip install -e ".[dev]"
 python -m clinical PATH_TO_DATA_FOLDER
 ```
 
+On Windows, with the zip in Downloads and this folder beside it:
+
+```
+Expand-Archive ..\coherent-clinical-data-csv.zip -DestinationPath ..
+python -m clinical ..\coherent-clinical-data-csv
+```
+
 The folder must hold `patients.csv`, `conditions.csv`, `medications.csv` and `observations.csv`.
 The run writes `out/clinical.duckdb`, prints how many rows each rule touched, scores the privacy risk, and answers the
 research question. It takes seconds on the full dataset.
@@ -22,11 +29,15 @@ With the same key, the same patient always gets the same made-up ID.
 ```
 python -m clinical.demo                                      # bad inputs and attacks, on made-up patients
 python -m clinical.query out/clinical.duckdb                 # web page and count API on localhost:8000
+python -m clinical.live                                      # public demo on 300 made-up patients
 python scripts/verify_answer.py PATH_TO_DATA_FOLDER          # second, independent answer
 python -m pytest                                             # all tests, including the bad inputs
 ```
 
 The design, its limits and the AI log are in [WRITEUP.md](WRITEUP.md).
+
+The live demo never uses the real data, so its counts (120 for the research question) differ from the
+real answer of 66. `python -m clinical.live` listens on the port in the `PORT` variable, or 8000.
 
 ## Cleaning rules
 
