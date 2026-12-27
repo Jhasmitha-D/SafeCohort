@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import re
 import secrets
+import unicodedata
 from pathlib import Path
 
 MAX_SHIFT_DAYS = 365
@@ -34,8 +35,9 @@ CONTACT_PATTERN = re.compile(
     r"\b\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\b\d{1,2}([-/.])\d{1,2}\1(\d{4}|\d{2})\b"   # dates
     rf"|\b\d{{1,2}}[ -]{MONTH}[ -]\d{{4}}|\b{MONTH} \d{{1,2}},? \d{{4}}"            # dates in words
     r"|(?<!\d)\(?\d{3}\)?[ .-]?\d{3}[ .-]?\d{4}(?!\d)|\b\d{3}-\d{4}\b"             # phone numbers
+    r"|\+\d[\d ().-]{7,}\d|\b\d{5}[ -]\d{5}\b"                                   # with a country code
     r"|\S@\S", re.I)
-WORD = re.compile(r"\w+(?:['’.-]\w+)*")
+WORD = re.compile(r"[^\W_]+")
 LONGEST = 8  # words in one identifying value
 
 # Some surnames and cities are also everyday result words. On their own these identify nobody.
@@ -100,6 +102,8 @@ class Identifying:
             found = {_plain(value) for (value,) in
                      con.execute(f'SELECT DISTINCT "{column}" FROM raw_patients').fetchall() if value}
             self.values |= found
+            if column == "SSN":  # also when written without the dashes
+                self.values |= {value.replace(" ", "") for value in found}
             names |= found if column in NAMES else set()
             places |= found if column in ("CITY", "COUNTY") else set()
         for table in ("conditions", "medications", "observations"):
@@ -131,14 +135,16 @@ class Identifying:
 
     def in_code(self, text):
         """For codes, where a plain number is normal."""
+        plain = _plain(text)
         return bool(ID_PATTERN.search(text)) or any(
             word in self.words or word in self.values and re.search(r"[a-z]", word)
-            and re.search(r"\d", word) for word in _plain(text).split())
+            and re.search(r"\d", word) for word in [*plain.split(), plain])
 
 
 def _plain(text):
-    """Lower-case words with one space between them, without punctuation or a possessive 's."""
-    return " ".join(re.sub(r"['’]s$", "", word) for word in WORD.findall(text.lower()))
+    """Lower-case words with one space between them, without accents or punctuation."""
+    letters = unicodedata.normalize("NFKD", text.lower())
+    return " ".join(WORD.findall("".join(c for c in letters if not unicodedata.combining(c))))
 
 
 def remove_identifying(con, known):
@@ -148,10 +154,12 @@ def remove_identifying(con, known):
         *((table, "DESCRIPTION", known.in_text) for table in ("conditions", "medications", "observations")),
         ("observations", "VALUE", known.in_text), ("observations", "UNITS", known.in_text),
     ]:
-        # Numbers are checked elsewhere, and very long text is dropped whatever it holds.
+        # Results are numbers, but one of 9 or more digits is a phone or ID number. Very long text is
+        # dropped later, whatever it holds.
         texts = con.execute(
             f"""SELECT DISTINCT {column} FROM raw_{table} WHERE length({column}) <= 1000
-                AND ('{column}' = 'CODE' OR try_cast({column} AS DOUBLE) IS NULL)""").fetchall()
+                AND ('{column}' = 'CODE' OR try_cast({column} AS DOUBLE) IS NULL
+                     OR regexp_full_match(trim({column}), '\\+?\\d{{9,}}'))""").fetchall()
         found = [text for (text,) in texts if check(text)]
         rows = con.execute(
             f"""UPDATE raw_{table} SET {column} = {"NULL" if column == "DESCRIPTION" else f"'{REMOVED}'"}
