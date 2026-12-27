@@ -20,3 +20,4 @@ clinical = ["*.sql", "*.json", "pipeline/*.txt", "query/*.json", "query/*.html",
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]

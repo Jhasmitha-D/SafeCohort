@@ -1,14 +1,42 @@
 # SafeCohort
 
-Turns raw patient CSV files into one clean, de-identified dataset, and answers count questions about
-it without revealing anyone.
+Researchers often need just one number: how many patients fit a study? SafeCohort turns raw patient CSV
+files into one clean, de-identified dataset, then answers count questions about it without revealing
+anyone. Everything runs on your own computer.
 
-## Run it
+## Quick start
 
-Needs Python 3.11 or newer.
+1. Install [Python 3.11 or newer](https://www.python.org/downloads/). On Windows, tick **Add python.exe to PATH**.
+2. Get this folder: press **Code**, then **Download ZIP** on GitHub, and extract it. Or `git clone` it.
+3. Start it:
+   - **Windows:** double-click `start.bat`.
+   - **Mac or Linux:** open a terminal in this folder and run `sh start.sh`.
+
+   The first start takes about a minute, because it installs what it needs into this folder. Your browser
+   then opens http://localhost:8000.
+4. Under **Load a dataset**, choose the dataset's zip or its CSV files, and press **Clean and load**. It
+   takes about half a minute. The data isn't in this repository. Use the zip the hackathon supplied.
+5. Press **Research question**. With the supplied dataset the answer is **66**.
+
+Keep the black window open while you use the page. Close it to stop.
+
+Shortcut: drop the zip on `start.bat`, or run `sh start.sh PATH_TO_ZIP`, to load the data and open the page in one go.
+
+### If something goes wrong
+
+| What you see | What to do |
+|---|---|
+| "SafeCohort needs Python 3.11 or newer" | Install Python as in step 1, then start again |
+| Windows shows "Windows protected your PC" | Press **More info**, then **Run anyway**. It appears for any downloaded `.bat` file |
+| "The install failed" | Check your internet connection. It is only needed for the first start |
+| "Load a dataset first", or the data is from an older version | Load the zip again on the page |
+| "clinical.duckdb is in use" or "already open in another window" | Close the other SafeCohort window, or press Ctrl+C in it, and start again |
+| "Refused" | Not a fault: that count could reveal someone. The page says why and what to try |
+
+## One command, without the page
 
 ```
-pip install -e ".[dev]"
+pip install -e .
 python -m clinical PATH_TO_DATA
 ```
 
@@ -16,26 +44,46 @@ python -m clinical PATH_TO_DATA
 files, or all tables may sit in one CSV. Files are recognised by their columns. A file that could be
 either diagnoses or prescriptions is not guessed at: the run asks for a clearer name.
 
-The run writes `out/clinical.duckdb` in under half a minute on the full dataset. It prints how each
-file was read, how many rows were repaired or lost, how many rows each rule touched, the privacy risk,
-and the answer to the research question. If a rejected row could have changed that answer, a warning
-is printed beside it.
+It prints each step with its rows and time, how each file was read, how many rows were repaired or lost,
+what each rule did, the privacy risk, and the answer to the research question. If a step fails, the
+message names it and nothing is saved. The result is `out/clinical.duckdb`.
 
-The first run makes `clinical.key`, the secret behind the made-up IDs. Never share or commit it.
-With the same key, the same patient always gets the same made-up ID.
+The first run makes `clinical.key`, the secret behind the made-up IDs. Never share or commit it. With the
+same key, the same patient always gets the same made-up ID.
 
 ```
 python -m clinical.demo PATH_TO_DATA                # the answer with 14 bad rows added, then attacks
-python -m clinical.query --uploads                  # page and count API on localhost:8000
+python -m clinical.query                            # page and count API on localhost:8000
+python -m clinical.query --uploads                  # the same, and the page can load a dataset
 python -m clinical.query --api-only                 # only the API, with documentation to try it in
 python -m clinical.live                             # public demo, needs no dataset
 python scripts/verify_answer.py PATH_TO_DATA_FOLDER # second, independent answer
-python -m pytest                                    # all tests, including the bad inputs
+pip install -e ".[dev]" && python -m pytest         # all tests, including the bad inputs
 ```
 
-With `--uploads`, the page can also load a dataset: drop in the zip or CSVs, see what was repaired or
-rejected, then ask questions. That server only listens on your own computer, and the raw files are
-deleted after each run. The public site never has uploads.
+These servers only listen on your own computer, and uploaded files are deleted after each run. Only
+`clinical.live` is made to be public. It never has uploads, and uses the port in the `PORT` variable, or 8000.
+
+## Where everything is
+
+`clinical/pipeline/run.py` is the main file. It calls each part in this order:
+
+| Step | File | What it does |
+|---|---|---|
+| Ingestion | `sources.py`, `lines.py`, `load.py` | Recognise the files, check them line by line, load them as text |
+| Privacy | `privacy.py` | Made-up IDs, date shifts, and removing identifying text |
+| Normalization | `rules.py`, `dates.py` | Shared rules: why a row is rejected, how dates are read |
+| | `patients.py` | Patients |
+| | `events.py`, `drugs.py` | Diagnoses and prescriptions, and generic drug names |
+| | `labs.py`, `units.py` | Lab results, one unit per test |
+| Checks | `recheck.py`, `report.py`, `risk.py` | Does the answer hold, what was lost, who could be singled out |
+| Privacy | `privacy.py` | The last search for leaks. One match stops the run |
+| Every step | `steps.py`, `store.py` | Print and time each step, and save the store only if all of them pass |
+
+`clinical/query/` answers questions: `model.py` is the shape of a query, `engine.py` counts and decides
+what is safe, `messages.py` explains every refusal, and `api.py` and `page.html` are the API and the page.
+
+## Good to know
 
 **New drug names.** A name outside our checked list (`clinical/pipeline/ingredients.txt`) is confirmed
 when its drug code belongs to a drug we know. Any other is listed after the run with its code and row
@@ -63,15 +111,12 @@ Most also say why, and what to try. The API documentation (`--api-only`) shows a
 | 422 | `invalid_query` | Lists each field to fix |
 | 429 | `too_many_queries` | Over 60 a minute from one visitor, or 600 from all |
 
-`/status` shows whether each part of a running server works. The live demo uses the port in the `PORT`
-variable, or 8000.
+`/status` shows whether each part of a running server works.
 
 **Test data.** Nothing from the dataset is in this repository. The demo makes its bad rows from the
 dataset at run time. The live site has no dataset, so its 3,000 patients are drawn from percentages and
 typical lab values of large groups in the dataset (`clinical/sample_profile.json`). Its answer is 15,
 not the real 66. Unit tests use short hand-written rows with the dataset's codes and units.
-
-The design, its limits and the AI log are in [WRITEUP.md](WRITEUP.md).
 
 ## Cleaning rules
 
