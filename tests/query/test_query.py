@@ -2,6 +2,8 @@ import copy
 import itertools
 import json
 import random
+import subprocess
+import sys
 from collections import Counter
 from datetime import date, timedelta
 from pathlib import Path
@@ -10,9 +12,9 @@ import duckdb
 import pytest
 from fastapi.testclient import TestClient
 
-from clinical.query import engine
+from clinical.query import engine, messages
 from clinical.query.api import create_app
-from clinical.query.engine import REFUSAL, UNKNOWN, PrivateCounter
+from clinical.query.engine import PrivateCounter
 from clinical.query.model import Query
 
 ROOT = Path(engine.__file__).parents[1]
@@ -71,7 +73,12 @@ def ask(client, *criteria):
 
 
 def assert_refused(response):
-    assert (response.status_code, response.json()) == (403, {"detail": REFUSAL})
+    """Everything but the repeated query must be the same, whichever rule applied."""
+    reply = response.json()
+    assert response.status_code == 403 and reply.pop("you_asked")
+    expected = messages.refusal(Query(criteria=[DIABETES]), [], engine.MIN_COUNT)
+    del expected["you_asked"]
+    assert reply == expected
 
 
 DIABETES = {"type": "diagnosis", "code": "44054006"}
@@ -116,7 +123,8 @@ def test_matches_a_plain_python_count(store):
 
 
 def assert_unknown(response):
-    assert (response.status_code, response.json()) == (404, {"detail": UNKNOWN})
+    reply = response.json()
+    assert (response.status_code, reply["error"], reply["did_you_mean"]) == (404, "unknown_term", [])
 
 
 @pytest.mark.parametrize("size", [0, 1, 9])
@@ -290,9 +298,9 @@ def test_history_holds_no_patients_or_counts(store):
 @pytest.mark.parametrize("criteria, message", [
     ([], "at least 1 item"),
     ([{"type": "patient", "code": "p1"}], "'diagnosis', 'drug' or 'lab'"),
-    ([{"type": "lab"}], "Field required"),
+    ([{"type": "lab"}], "field is required"),
     ([{"type": "drug", "code": " "}], "at least 1 character"),
-    ([{**DIABETES, "patient_id": "p1"}], "Extra inputs are not permitted"),
+    ([{**DIABETES, "patient_id": "p1"}], "can't list patients"),
     ([{**DIABETES, "above": 5}], "only work on a lab"),
     ([{"type": "lab", "code": "x", "above": "high"}], "valid number"),
     ([{"type": "lab", "code": "x", "above": 9, "below": 5}], "lower value limit"),
@@ -303,8 +311,8 @@ def test_history_holds_no_patients_or_counts(store):
 ])
 def test_malformed_queries_are_rejected_clearly(store, criteria, message):
     response = ask(store.client(), *criteria)
-    assert response.status_code == 422
-    assert message in response.text
+    assert response.status_code == 422 and response.json()["error"] == "invalid_query"
+    assert message in " ".join(problem["problem"] for problem in response.json()["problems"])
 
 
 @pytest.mark.parametrize("name, counted", [
@@ -335,3 +343,39 @@ def test_too_many_queries_have_to_wait(store, monkeypatch):
     monkeypatch.setattr("clinical.query.api.MAX_PER_VISITOR", 3)
     client = store.client()
     assert [ask(client, DIABETES).status_code for _ in range(4)] == [404, 404, 404, 429]
+
+
+def test_a_refusal_repeats_the_query_in_plain_english(store):
+    for _ in range(12):
+        store.patient()
+    reply = ask(store.client(), {**METFORMIN, "name": "start", "first": True, "min_age": 18},
+                {**DIABETES, "min_age": 40, "max_age": 40},
+                {"type": "lab", "code": "4548-4", "above": 7, "at_most": 1234567.5, "after": "start"}).json()
+    assert reply["you_asked"] == [
+        "1. Drug: metformin, looking only at the first record, at age 18 or older",
+        "2. Diagnosis: Diabetes, at age 40",
+        "3. Lab result: HbA1c, above 7%, at most 1234567.5%, on a later day than the first match of number 1"]
+
+
+def test_an_unknown_name_suggests_only_names_anyone_can_list(store):
+    for _ in range(12):
+        store.patient()
+    store.rows["conditions"].append(event("p0", "9", "Diabetes of a rare kind", start_date=DAY0, age_at_start=4))
+    client = store.client()
+    for asked in ["diabetes", "Diabetis"]:
+        reply = ask(client, {"type": "diagnosis", "code": asked})
+        assert reply.json()["did_you_mean"] == [{"code": "44054006", "name": "Diabetes"}]
+    rare, missing = (ask(client, {"type": "diagnosis", "code": code}).json() for code in ("9", "8"))
+    assert {**rare, "message": ""} == {**missing, "message": ""}
+
+
+def test_the_command_explains_a_refusal_too(store, tmp_path):
+    for _ in range(12):
+        store.patient()
+    store.client()
+    for query, words in [({**DIABETES, "max_age": 5}, "at age 5 or younger"), ({"type": "x"}, "criterion 1, type")]:
+        file = tmp_path / "query.json"
+        file.write_text(json.dumps({"criteria": [query]}))
+        done = subprocess.run([sys.executable, "-m", "clinical.query", store.path, str(file)],
+                              capture_output=True, text=True, timeout=60)
+        assert done.returncode == 1 and words in done.stderr and "What to try:" in done.stderr

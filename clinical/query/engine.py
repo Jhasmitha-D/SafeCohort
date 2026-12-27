@@ -6,12 +6,11 @@ from threading import Lock
 
 import duckdb
 
+from . import messages
 from .model import Criterion, Query
 
 MIN_COUNT = 10
 PRIME = 2**61 - 1
-REFUSAL = "Refused: this count cannot be released under the privacy rules."
-UNKNOWN = "No diagnosis, drug or lab here matches that name or code. Pick one from the list."
 QUESTION = Path(__file__).parent / "research_question.json"
 SCHEMA = Path(__file__).parent.parent / "schema.sql"
 
@@ -26,18 +25,20 @@ TABLES = {
 }
 
 
-class Refused(Exception):
-    """Always carries the same words, so it never says which rule applied."""
+class NoCount(Exception):
+    """Carries the full reply from messages.py."""
 
-    def __init__(self):
-        super().__init__(REFUSAL)
+    def __init__(self, reply: dict):
+        super().__init__(reply["message"])
+        self.reply = reply
 
 
-class UnknownTerm(Exception):
-    """The same words whether a code doesn't exist or too few patients have it."""
+class Refused(NoCount):
+    """Never says which rule applied."""
 
-    def __init__(self):
-        super().__init__(UNKNOWN)
+
+class UnknownTerm(NoCount):
+    """The same whether a code doesn't exist or too few patients have it."""
 
 
 def find_terms(db) -> list[dict]:
@@ -194,13 +195,13 @@ class PrivateCounter:
     def count(self, query: Query) -> int:
         for c in query.criteria:
             if (c.type, c.code) not in self._known:
-                raise UnknownTerm
+                raise UnknownTerm(messages.unknown_term(c, self.terms, MIN_COUNT))
         with self._lock:
             meaning = query.meaning()
             if meaning not in self._answered:
                 group = self._patients(query)
                 if not self._is_safe(group):
-                    raise Refused
+                    raise Refused(messages.refusal(query, self.terms, MIN_COUNT))
                 entry = {"dataset": self._dataset, "query": query.model_dump(exclude_defaults=True)}
                 with self._history.open("a") as f:  # save before answering
                     f.write(json.dumps(entry) + "\n")

@@ -12,8 +12,9 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from .engine import QUESTION, PrivateCounter, Refused, UnknownTerm, UnusableStore
-from .model import Query
+from . import messages
+from .engine import MIN_COUNT, QUESTION, PrivateCounter, Refused, UnknownTerm, UnusableStore
+from .model import Criterion, Query
 from .pages import add_pages, error_reply
 from .uploads import FORM, add_uploads
 
@@ -39,10 +40,24 @@ EXAMPLES = {
     "patient list": {"summary": "Invalid: asks for patient IDs",
                      "value": {"criteria": [{**DIABETES, "show": "patient_id"}]}},
 }
-REFUSALS = {
-    403: {"description": "Refused: the count is under 10, or could be combined with earlier ones to expose someone"},
-    404: {"description": "No name or code like that. Rare ones get the same reply"},
-    429: {"description": "Too many queries in a minute"},
+YOUNG = Query(criteria=[{**DIABETES, "max_age": 5}])
+
+
+def documented(description: str, reply: dict) -> dict:
+    return {"description": description, "content": {"application/json": {"example": reply}}}
+
+
+ERRORS = {
+    403: documented("`count_refused`: the count is under 10, or could be combined with earlier ones to expose "
+                    "someone. The reply never says which",
+                    messages.refusal(YOUNG, [{**DIABETES, "name": "Diabetes", "unit": None}], MIN_COUNT)),
+    404: documented("`unknown_term`: no such code, or a rare one. Both get the same reply", messages.unknown_term(
+        Criterion(type="drug", code="metformine"), [{"type": "drug", "code": "metformin", "name": "metformin"}],
+        MIN_COUNT)),
+    413: documented("`query_too_long`", messages.too_long(MAX_BODY)),
+    422: documented("`invalid_query`: what to fix, field by field", messages.invalid(
+        [{"type": "extra_forbidden", "loc": ("body", "criteria", 0, "show"), "msg": ""}])),
+    429: documented("`too_many_queries`", messages.too_many(MAX_PER_VISITOR, MAX_PER_MINUTE)),
 }
 
 
@@ -63,7 +78,7 @@ class LimitBody:
             body += message.get("body", b"")
             more = message.get("more_body", False)
             if len(body) > MAX_BODY:
-                return await error_reply(Request(scope), 413, "The query is too long.")(scope, receive, send)
+                return await error_reply(Request(scope), 413, messages.too_long(MAX_BODY))(scope, receive, send)
         parts = [{"type": "http.request", "body": body, "more_body": False}]
 
         async def replay():
@@ -133,11 +148,9 @@ def create_app(store: str, history: str | None = None, notice: str = "",
 
     @app.exception_handler(RequestValidationError)
     def invalid(request, error):
-        # Say what is wrong without echoing the input.
-        detail = [{"loc": e["loc"], "msg": e["msg"]} for e in error.errors()]
-        return error_reply(request, 422, detail)
+        return error_reply(request, 422, messages.invalid(error.errors()))
 
-    @app.post("/count", responses=REFUSALS)
+    @app.post("/count", responses=ERRORS)
     def count(query: Annotated[Query, Body(openapi_examples=EXAMPLES)], request: Request) -> dict[str, int]:
         """Count the patients who meet every criterion."""
         now, visitor = monotonic(), request.client.host if request.client else None
@@ -145,15 +158,15 @@ def create_app(store: str, history: str | None = None, notice: str = "",
             recent.popleft()
         mine = sum(who == visitor for _, who in list(recent))
         if mine >= MAX_PER_VISITOR or len(recent) >= MAX_PER_MINUTE:
-            raise HTTPException(429, "Too many queries. Wait a minute, then try again.")
+            raise HTTPException(429, messages.too_many(MAX_PER_VISITOR, MAX_PER_MINUTE), {"Retry-After": "60"})
         recent.append((now, visitor))
         try:
             with counts.current() as counter:
                 return {"count": counter.count(query)}
         except Refused as refusal:
-            raise HTTPException(403, str(refusal))
+            raise HTTPException(403, refusal.reply)
         except UnknownTerm as unknown:
-            raise HTTPException(404, str(unknown))
+            raise HTTPException(404, unknown.reply)
 
     @app.get("/terms")
     def terms() -> list[dict]:

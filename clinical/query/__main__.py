@@ -5,6 +5,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from . import messages
 from .engine import PrivateCounter, Refused, UnknownTerm, UnusableStore
 from .model import Query
 
@@ -27,7 +28,11 @@ if args.query:
     try:
         query = Query.model_validate_json(Path(args.query).read_text())
         print(PrivateCounter(args.store, args.history).count(query))
-    except (ValidationError, Refused, UnknownTerm, UnusableStore, OSError) as error:
+    except (Refused, UnknownTerm) as error:
+        sys.exit(messages.as_text(error.reply))
+    except ValidationError as error:
+        sys.exit(messages.as_text(messages.invalid(error.errors())))
+    except (UnusableStore, OSError) as error:
         sys.exit(str(error))
 else:
     import uvicorn

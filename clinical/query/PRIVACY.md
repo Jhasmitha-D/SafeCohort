@@ -3,7 +3,7 @@
 1. Only counts come out. No endpoint returns a record or an ID.
 2. A count under 10 is refused. The privacy risk scores say "under 10" too.
 3. Every answered query is remembered. A new one is refused if adding and subtracting the answers, in any combination, could give the count of a group that holds only patients from small cells. A cell is a set of patients who got the same yes or no from every query, and it is small if it has 1 to 9 patients. The total number of patients counts as an answer too. A query is also refused if earlier answers already fix its count, because that would show that some group is empty.
-4. Rules 2 and 3 give the same words, so a refusal doesn't say which rule applied or how close the count was.
+4. Rules 2 and 3 give the same words, so a refusal doesn't say which rule applied or how close the count was. The reply lists both possible reasons, why the rule exists and what to try, and repeats only the query itself.
 5. A code that fewer than 10 patients have gets the same reply as one that doesn't exist. Only names that 10 or more patients have can be searched for.
 
 The research question counts as answered from the start, so no other query can block it. Repeating an answered query always works, even reworded. The history file holds queries only, never patients or counts. It is tied to the data, so rebuilding from the same files keeps it and different files start afresh.

@@ -62,7 +62,7 @@ def test_a_dataset_can_be_loaded_replaced_and_queried(client, sample, monkeypatc
     # A bad upload is explained, and the data loaded before stays.
     client.put("/upload?number=0&name=..%2F..%2Fnotes.csv", content=b"a,b\n1,2\n")
     reply = client.put("/build")
-    assert reply.status_code == 400 and "no patient data" in reply.json()["detail"]
+    assert reply.status_code == 400 and "no patient data" in reply.json()["message"]
     assert ask(client).json() == {"count": 310}
     assert client.put("/build").status_code == 400  # the raw files are gone
 

@@ -47,6 +47,18 @@ name,ingredient
 glucofage xr,metformin
 ```
 
+**When there is no count.** Every error has a fixed `error` code for programs and a `message` for people.
+Most also say why, and what to try. The API documentation (`--api-only`) shows an example of each.
+
+| Status | `error` | Meaning |
+|---|---|---|
+| 403 | `count_refused` | Too few patients, or too close to earlier answers. The reply lists both and never says which |
+| 404 | `unknown_term` | No such code, or a rare one. Suggests close matches from the public list |
+| 409 | `no_data` | No dataset is loaded |
+| 413 | `query_too_long` | Over 10,000 bytes |
+| 422 | `invalid_query` | Lists each field to fix |
+| 429 | `too_many_queries` | Over 60 a minute from one visitor, or 600 from all |
+
 `/status` shows whether each part of a running server works. The live demo uses the port in the `PORT`
 variable, or 8000.
 

@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from .pipeline.lines import read_lines
 from .pipeline.run import build
 from .pipeline.sources import TABLES, find_sources
+from .query import messages
 from .query.engine import QUESTION, PrivateCounter, Refused, UnknownTerm
 from .query.model import Query
 from .sample import write_sample
@@ -118,9 +119,9 @@ def main(data=None):
             try:
                 show(what, counter.count(Query.model_validate({"criteria": criteria})))
             except (Refused, UnknownTerm) as refusal:
-                show(what, refusal)
+                show(what, f"{'Refused' if isinstance(refusal, Refused) else 'Unknown'}: {refusal}")
             except ValidationError as error:
-                show(what, f"Invalid query: {error.errors()[0]['msg']}")
+                show(what, f"Invalid: {messages.invalid(error.errors())['problems'][0]['problem']}")
         counter.close()
 
 

@@ -36,4 +36,4 @@ def test_the_upload_page_still_opens_and_asks_for_the_data(store, tmp_path):
     client = TestClient(create_app(str(store), upload_key=str(tmp_path / "key")))
     assert client.get("/").status_code == 200
     reply = client.get("/terms")
-    assert reply.status_code == 409 and "Load the dataset again" in reply.json()["detail"]
+    assert reply.status_code == 409 and "Load the dataset again" in reply.json()["message"]

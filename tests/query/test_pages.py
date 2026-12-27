@@ -28,7 +28,8 @@ def test_errors_are_pages_for_people_and_json_for_scripts(client, method, path, 
     assert page.status_code == status and title in page.text
     assert "<script" not in page.text and "<!-- " not in page.text
     data = client.request(method, path, content=body, headers=kind)
-    assert data.status_code == status and data.json()["detail"]
+    assert data.status_code == status and data.json()["message"]
+    assert data.json()["error"].replace("_", "").isalpha()
     assert data.headers.get("allow") == page.headers.get("allow")
 
 

@@ -20,7 +20,7 @@
   const put = async (path, body) => {
     const reply = await fetch(path, { method: "PUT", body });
     const result = await reply.json();
-    if (!reply.ok) throw new Error(typeof result.detail === "string" ? result.detail : "The file couldn't be sent.");
+    if (!reply.ok) throw new Error(result.message ?? "The file couldn't be sent.");
     return result;
   };
   document.getElementById("send").onclick = async (event) => {

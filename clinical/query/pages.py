@@ -7,6 +7,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from starlette.exceptions import HTTPException
 
+from . import messages
+
 STYLE = Path(__file__).parent / "style.css"
 SHELL = Path(__file__).parent / "message.html"
 
@@ -41,7 +43,7 @@ def error_reply(request: Request, status: int, detail) -> Response:
         title, text = ERRORS.get(status, OTHER)
         return show(status, title, text, f'<p class="code">Error {status}</p>')
     # ASCII JSON can carry any character.
-    return Response(json.dumps({"detail": detail}), status, media_type="application/json")
+    return Response(json.dumps(messages.body(status, detail)), status, media_type="application/json")
 
 
 def working(check) -> bool:
@@ -63,7 +65,7 @@ def add_pages(app: FastAPI, checks: dict) -> None:
 
     @app.exception_handler(Exception)
     def unexpected(request, _):  # the full error still goes to the server log
-        return error_reply(request, 500, "Something went wrong on the server.")
+        return error_reply(request, 500, None)
 
     @app.get("/style.css", include_in_schema=False)
     def style():
