@@ -24,11 +24,22 @@
   </section>
 
   <section class="ask">
-    <div class="card" id="answer" aria-live="polite">Pick an example or write a query.</div>
+    <div class="card" id="answer" aria-live="polite">Pick an example or build a question.</div>
     <div class="card editor">
-      <label for="query">Query</label>
-      <textarea id="query" spellcheck="false"></textarea>
+      <h2>Count patients who have all of these</h2>
+      <div id="rows"></div>
+      <div class="presets">
+        <button data-add="diagnosis">+ Diagnosis</button>
+        <button data-add="drug">+ Drug</button>
+        <button data-add="lab">+ Lab result</button>
+      </div>
+      <p class="notice">Start typing to search. Only names that 10 or more patients have are listed.</p>
       <button class="main" id="ask">Count patients</button>
+      <details>
+        <summary>Edit as JSON</summary>
+        <textarea id="query" aria-label="Query as JSON" spellcheck="false"></textarea>
+      </details>
+      <datalist id="names-diagnosis"></datalist><datalist id="names-drug"></datalist><datalist id="names-lab"></datalist>
     </div>
   </section>
 
@@ -41,8 +52,13 @@
     </section>
     <section class="card">
       <h2>Data quality</h2>
+      <p id="lost"></p>
       <p>Rows touched by each cleaning rule. Flagged rows are kept as they are.</p>
       <div class="scroll"><table id="rules"></table></div>
+      <details>
+        <summary>Rules that found nothing</summary>
+        <ul class="unused" id="unused"></ul>
+      </details>
     </section>
   </div>
 </main>
@@ -60,6 +76,83 @@ const examples = {
   "Limits that contradict": [{ type: "lab", code: "4548-4", above: 9, below: 5 }],
 };
 const $ = (id) => document.getElementById(id);
+const make = (tag, fields = {}, ...children) => {
+  const element = Object.assign(document.createElement(tag), fields);
+  element.append(...children);
+  return element;
+};
+
+// The JSON box is the one true query. The form is drawn from it and writes back to it.
+const labels = { diagnosis: "Diagnosis", drug: "Drug", lab: "Lab result" };
+const terms = { diagnosis: new Map(), drug: new Map(), lab: new Map() };  // name shown -> term
+let criteria = [];
+
+function save() {
+  $("query").value = JSON.stringify({ criteria }, null, 2);
+}
+
+function set(criterion, field, value) {
+  if (value === undefined || value === "" || value === false) delete criterion[field];
+  else criterion[field] = value;
+  save();
+}
+
+function field(text, input) {
+  return make("label", {}, text, input);
+}
+
+function limit(criterion, name, text) {
+  const input = make("input", { type: "number", step: "any", value: criterion[name] ?? "" });
+  input.oninput = () => set(criterion, name, input.value === "" ? undefined : Number(input.value));
+  return field(text, input);
+}
+
+function row(criterion, index) {
+  const known = terms[criterion.type] ?? new Map();
+  const shown = [...known].find(([, term]) => term.code === criterion.code)?.[0] ?? criterion.code ?? "";
+  const search = make("input", { type: "search", value: shown, placeholder: "Search by name" });
+  search.setAttribute("list", `names-${criterion.type}`);
+  const unit = make("small");
+  const showUnit = () => { unit.textContent = known.get(search.value)?.unit ?? ""; };
+  search.oninput = () => { set(criterion, "code", known.get(search.value)?.code ?? search.value); showUnit(); };
+  showUnit();
+
+  const remove = make("button", { textContent: "Remove", type: "button" });
+  remove.onclick = () => {
+    criteria.splice(index, 1);
+    for (const other of criteria) if (other.after === criterion.name) delete other.after;
+    save(); draw();
+  };
+  const first = make("input", { type: "checkbox", checked: !!criterion.first });
+  first.onchange = () => set(criterion, "first", first.checked);
+
+  const after = make("select", {}, make("option", { value: "", textContent: "any time" }));
+  criteria.slice(0, index).forEach((other, i) => after.append(make("option", {
+    value: i, textContent: `after ${labels[other.type]?.toLowerCase()} ${i + 1}`,
+    selected: !!criterion.after && other.name === criterion.after })));
+  after.onchange = () => {
+    const other = criteria[after.value];
+    if (other && !other.name) {
+      let n = Number(after.value) + 1;
+      while (criteria.some((c) => c.name === `step ${n}`)) n++;
+      other.name = `step ${n}`;
+    }
+    set(criterion, "after", other?.name);
+  };
+
+  const details = [limit(criterion, "min_age", "Age from"), limit(criterion, "max_age", "Age up to")];
+  if (criterion.type === "lab") details.push(limit(criterion, "above", "Above"), limit(criterion, "below", "Below"));
+  if (index) details.push(field("When", after));
+  return make("fieldset", {},
+    make("legend", { textContent: `${index + 1}. ${labels[criterion.type] ?? "Unknown"}` }),
+    make("div", { className: "find" }, field("Name", search), unit, remove),
+    make("div", { className: "limits" }, ...details),
+    make("label", { className: "check" }, first, "Only look at the first one"));
+}
+
+function draw() {
+  $("rows").replaceChildren(...criteria.map(row));
+}
 
 function answer(title, note, stopped) {
   $("answer").className = stopped ? "card stop" : "card";
@@ -81,6 +174,8 @@ async function ask() {
     const body = await reply.json();
     if (reply.ok) answer(body.count.toLocaleString(), "patients");
     else if (reply.status === 403) answer("Refused", body.detail.replace("Refused: ", ""), true);
+    else if (reply.status === 404) answer("Not in the list", body.detail, true);
+    else if (reply.status === 429) answer("Too many queries", "Wait a minute, then try again.", true);
     else if (reply.status !== 422) answer("Something went wrong", "Try again in a minute, or check System status.", true);
     else answer("Invalid query", body.detail.map((d) => `${d.loc.slice(1).join(" ")}: ${d.msg}`).join(". "), true);
   } catch { answer("No answer from the server", "Check your connection, then try again.", true); }
@@ -88,28 +183,59 @@ async function ask() {
 }
 
 function fill(id, heads, rows) {
-  const make = (tag, text) => Object.assign(document.createElement(tag), {
+  const cellOf = (tag, text) => make(tag, {
     textContent: typeof text === "number" ? text.toLocaleString() : text,
-    className: typeof text === "number" || ["Rows", "Patients", "Singled out"].includes(text) ? "n" : "" });
-  const line = (tag, cells) => {
-    const tr = document.createElement("tr");
-    tr.append(...cells.map((cell) => make(tag, cell)));
-    return tr;
-  };
+    className: typeof text === "number" || ["Rows", "Patients", "Singled out", "under 10"].includes(text) ? "n" : "" });
+  const line = (tag, cells) => make("tr", {}, ...cells.map((cell) => cellOf(tag, cell)));
   $(id).replaceChildren(line("th", heads), ...rows.map((row) => line("td", row)));
 }
 
-for (const [name, criteria] of Object.entries(examples)) {
-  const button = Object.assign(document.createElement("button"), { textContent: name });
-  button.onclick = () => { $("query").value = JSON.stringify({ criteria }, null, 2); ask(); };
+function load(example) {
+  criteria = structuredClone(example);
+  save(); draw();
+}
+
+for (const [name, example] of Object.entries(examples)) {
+  const button = make("button", { textContent: name });
+  button.onclick = () => { load(example); ask(); };
   $("presets").append(button);
 }
-$("query").value = JSON.stringify({ criteria: examples["Research question"] }, null, 2);
+for (const button of document.querySelectorAll("[data-add]")) {
+  button.onclick = () => {
+    criteria.push({ type: button.dataset.add, code: "" });
+    save(); draw();
+    $("rows").lastElementChild.querySelector("input").focus();
+  };
+}
+$("query").oninput = () => {
+  try { criteria = JSON.parse($("query").value).criteria.filter((c) => c && typeof c === "object"); draw(); }
+  catch { /* half-typed JSON: the form catches up once it is valid */ }
+};
 $("ask").onclick = ask;
-fetch("quality").then((reply) => reply.json()).then(({ rules, risk }) => {
-  fill("risk", ["Data", "Someone knows", "Patients", "Singled out"], risk);
+load(examples["Research question"]);
+
+fetch("terms").then((reply) => reply.json()).then((list) => {
+  for (const term of list) {
+    const names = terms[term.type];
+    names.set(names.has(term.name) ? `${term.name} (${term.code})` : term.name, term);
+  }
+  for (const [type, names] of Object.entries(terms)) {
+    $(`names-${type}`).replaceChildren(...[...names.keys()].map((value) => make("option", { value })));
+  }
+  draw();
+}).catch(() => {});  // codes still work without the names
+fetch("quality").then((reply) => reply.json()).then(({ files, rules, risk }) => {
+  const total = (column) => files.reduce((sum, file) => sum + file[column], 0);
+  $("lost").textContent = `${total(1).toLocaleString()} rows read, ${total(2).toLocaleString()} repaired, `
+    + `${total(3).toLocaleString()} exact repeats dropped, ${total(4).toLocaleString()} rejected.`;
+  const unused = {};
+  for (const [file, rule, , rows] of rules) if (!rows) (unused[file] ??= []).push(rule.replaceAll("_", " "));
+  $("unused").replaceChildren(...Object.entries(unused).map(([file, names]) =>
+    make("li", { textContent: `${file}: ${names.join(", ")}` })));
+  fill("risk", ["Data", "Someone knows", "Patients", "Singled out"],
+    risk.map((cells) => cells.map((cell) => cell ?? "under 10")));
   fill("rules", ["File", "Rule", "What happened", "Rows"],
-    rules.map(([file, rule, action, rows]) => [file, rule.replaceAll("_", " "), action, rows]));
+    rules.filter((cells) => cells[3]).map(([file, rule, action, rows]) => [file, rule.replaceAll("_", " "), action, rows]));
 }).catch(() => {
   for (const id of ["risk", "rules"]) $(id).textContent = "Couldn't load this. Reload to try again.";
 });

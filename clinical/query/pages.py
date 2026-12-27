@@ -18,6 +18,7 @@ ERRORS = {
     405: ("That doesn't work here", "This address exists, but not for this kind of request."),
     413: ("Query too long", "Use fewer criteria, then try again."),
     422: ("Invalid query", "Something in the query isn't allowed. The main page shows what to fix."),
+    429: ("Too many queries", "Wait a minute, then try again."),
     500: ("Something went wrong", "The problem is on our side. Try again in a minute."),
 }
 OTHER = ("That didn't work", "Go back to the main page and try again.")

@@ -1,17 +1,20 @@
 """POST a query to /count and get back a count or a refusal, never a record."""
+from collections import deque
 from pathlib import Path
+from time import monotonic
 
 import duckdb
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse
 
-from .engine import PrivateCounter, Refused
+from .engine import PrivateCounter, Refused, UnknownTerm
 from .model import Query
 from .pages import add_pages, error_reply
 
 PAGE = Path(__file__).parent / "page.html"
 MAX_BODY = 10_000  # bytes, far more than ten criteria need
+MAX_PER_MINUTE = 300  # queries from all visitors together
 
 
 class LimitBody:
@@ -42,7 +45,8 @@ class LimitBody:
 
 def create_app(store: str, history: str | None = None, notice: str = "") -> FastAPI:
     counter = PrivateCounter(store, history)
-    app = FastAPI(title="Private patient counts")
+    recent = deque(maxlen=MAX_PER_MINUTE)  # when the latest queries came in
+    app = FastAPI(title="Private patient counts", docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(LimitBody)
 
     def readable(*tables):
@@ -63,16 +67,28 @@ def create_app(store: str, history: str | None = None, notice: str = "") -> Fast
 
     @app.post("/count")
     def count(query: Query) -> dict[str, int]:
+        now = monotonic()
+        if len(recent) == MAX_PER_MINUTE and now - recent[0] < 60:
+            raise HTTPException(429, "Too many queries. Wait a minute, then try again.")
+        recent.append(now)
         try:
             return {"count": counter.count(query)}
         except Refused as refusal:
             raise HTTPException(403, str(refusal))
+        except UnknownTerm as unknown:
+            raise HTTPException(404, str(unknown))
+
+    @app.get("/terms")
+    def terms() -> list[dict]:
+        """Every diagnosis, drug and lab that enough patients have to be searched for."""
+        return counter.terms
 
     @app.get("/quality")
     def quality() -> dict[str, list]:
-        """Totals only: rows per cleaning rule, and the privacy risk scores."""
+        """Totals only: rows per file and cleaning rule, and the privacy risk scores."""
         with duckdb.connect(store, read_only=True) as db:
             return {
+                "files": db.execute("SELECT * FROM input_files ORDER BY source_file").fetchall(),
                 "rules": db.execute("SELECT * FROM rule_counts ORDER BY ALL").fetchall(),
                 "risk": db.execute("SELECT * FROM privacy_risk ORDER BY ALL").fetchall(),
             }
