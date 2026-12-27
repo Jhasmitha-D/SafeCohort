@@ -30,9 +30,39 @@ CONVERSIONS = {
     ("10834-0", "g/L"): (1, 0),
 }
 
-# code: (lowest, highest) believable value in the standard unit.
+# code: (lowest, highest) believable value in the standard unit. The limits are wide, so they catch
+# typing mistakes and wrong units, not results that are only unusual.
 PLAUSIBLE = {
-    "4548-4": (2, 20),
+    "4548-4": (2, 20),       # HbA1c
+    "2339-0": (10, 2000),    # glucose
+    "2345-7": (10, 2000),    # glucose
+    "8302-2": (20, 272),     # height
+    "29463-7": (0.3, 640),   # weight
+    "39156-5": (5, 200),     # body mass index
+    "8480-6": (30, 370),     # systolic blood pressure
+    "8462-4": (10, 360),     # diastolic blood pressure
+    "8867-4": (10, 400),     # heart rate
+    "9279-1": (1, 120),      # respiratory rate
+    "8310-5": (13, 47),      # body temperature
+    "2708-6": (10, 100),     # oxygen saturation
+    "2093-3": (10, 2000),    # total cholesterol
+    "18262-6": (0, 1500),    # LDL cholesterol
+    "2085-9": (0, 300),      # HDL cholesterol
+    "2571-8": (5, 20000),    # triglycerides
+    "38483-4": (0.05, 100),  # creatinine
+    "2160-0": (0.05, 100),   # creatinine
+    "33914-3": (0, 250),     # eGFR
+    "6298-4": (1, 15),       # potassium
+    "2823-3": (1, 15),       # potassium
+    "2947-0": (80, 220),     # sodium
+    "2951-2": (80, 220),     # sodium
+    "49765-1": (2, 30),      # calcium
+    "17861-6": (2, 30),      # calcium
+    "718-7": (1, 30),        # hemoglobin
+    "4544-3": (3, 80),       # hematocrit
+    "2885-2": (1, 20),       # total protein
+    "1751-7": (0.5, 10),     # albumin
+    "10834-0": (0.1, 15),    # globulin
 }
 
 # (code, above this value, multiply by). Values labelled with the standard unit that can only
