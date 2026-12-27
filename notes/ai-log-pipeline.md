@@ -1,0 +1,12 @@
+# AI log: pipeline and privacy
+
+Used for: profiling the files, writing the pipeline, rules and tests.
+
+What it got wrong, and the fix:
+- Let DuckDB detect the CSV format. One bad line in a small file stopped the load, so columns are now named outright.
+- A test for bad lines mixed two kinds of line ending and failed for the wrong reason. The test was fixed.
+
+Changed or rejected:
+- Rejected computing age from shifted dates, because a shift can cross a birthday.
+- Rejected trusting unit labels. Total protein is labelled g/dL but mostly holds g/L values.
+- Rejected plain hashing of patient IDs, because anyone with the original IDs could redo it.
